@@ -1,0 +1,66 @@
+import { z } from 'zod';
+
+/**
+ * EVERYTHING PROBLEM-SPECIFIC LIVES HERE.
+ *
+ * When the hackathon problem statement drops, change this file: what the
+ * assistant is for, which details it must collect, and how it talks. The
+ * speech, LLM, storage and notification plumbing stays the same.
+ *
+ * The default below is the sample idea from the hackathon page: filing a
+ * civic complaint by voice in Hindi or English.
+ */
+
+export const DOMAIN = {
+  name: 'Sunwai',
+  /** Short label used in SMS messages. */
+  smsBrand: 'Sunwai',
+  purpose:
+    'Help citizens file a civic complaint (roads, water, garbage, electricity, ' +
+    'streetlights, drainage, etc.) by voice, so it can be routed to the right department and tracked.',
+  categories: ['roads', 'water', 'garbage', 'electricity', 'streetlight', 'drainage', 'other'] as const,
+  /** Must match SARVAM_TTS_SPEAKER (default simran_enhi_customer is female) for correct Hindi grammar. */
+  voiceGender: 'female' as 'female' | 'male',
+  /** Played instantly while the assistant thinks, so the user never hears silence. */
+  fillers: ['जी, एक second…', 'ठीक है, देख रही हूँ…', 'अच्छा, समझ गई…'],
+  /**
+   * Words speech recognition should expect (Saaras v4 "keyterms", max 50).
+   * Add the jargon, place names and English loan-words your users will say.
+   */
+  keyterms: ['streetlight', 'pothole', 'drainage', 'garbage', 'complaint', 'sector', 'colony', 'nagar nigam'],
+};
+
+/**
+ * Details the assistant collects. Every field is nullable: null means "not
+ * said yet". Keep descriptions concrete; the model reads them.
+ */
+export const FieldsSchema = z.object({
+  category: z.enum(DOMAIN.categories).nullable().describe('Best-fit category of the problem'),
+  description: z
+    .string()
+    .nullable()
+    .describe('One or two sentence summary of the problem, in the user’s own language'),
+  location: z
+    .string()
+    .nullable()
+    .describe('Where the problem is: area, landmark, street, city. As specific as the user gave it'),
+  urgency: z
+    .enum(['low', 'medium', 'high'])
+    .nullable()
+    .describe('high if there is danger to people (open manhole, live wire, flooding)'),
+  name: z.string().nullable().describe('Caller’s name, if they gave it'),
+  phone: z
+    .string()
+    .nullable()
+    .describe('10-digit Indian mobile number as digits only, converted from spoken words if needed'),
+});
+
+/** Fields that must be filled before the assistant can ask for confirmation. */
+export const REQUIRED_FIELDS: (keyof z.infer<typeof FieldsSchema>)[] = [
+  'category',
+  'description',
+  'location',
+  'phone',
+];
+
+export type DomainFields = z.infer<typeof FieldsSchema>;
