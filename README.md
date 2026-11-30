@@ -1,0 +1,118 @@
+# Sunwai · सुनवाई
+
+**File a civic complaint just by speaking, in Hindi, English or Hinglish.**
+
+Potholes, broken streetlights, garbage, no water: most people never report them, because
+complaint portals mean long forms, usually in English. Sunwai ("a hearing") replaces the
+form with one button. You tap, describe the problem the way you'd tell a neighbour, and
+Sunwai understands it, asks only for what's missing, reads it back for you to confirm,
+files it, and sends an SMS when it's fixed. Officials get a clean dashboard with every
+complaint already sorted and dangerous ones flagged.
+
+**Live demo:** https://build-out-loud-teal.vercel.app (dashboard at `/dashboard`)
+
+Theme: Public infrastructure and civic services.
+
+## Run it
+
+```bash
+docker compose up --build
+```
+
+Then open **http://localhost:3000**. No `.env` or API keys are needed to start: the app
+shows its main screen, and anything that needs a key says "key not set".
+
+To use the voice features, copy `.env.example` to `.env`, add your keys, and run
+`docker compose up --build` again.
+
+| Service | Port | What it is |
+|---|---|---|
+| frontend | 3000 | Next.js app: talk screen and `/dashboard` |
+| backend | 4000 | NestJS API + live transcription WebSocket (`/ws/stt`) |
+| db | 5433 | Postgres 16 |
+
+## How it works
+
+```
+Phone browser ──16 kHz audio over WebSocket──▶ NestJS ──▶ Sarvam Saaras (live speech-to-text, code-mixed)
+             ──"what the user said"────────────▶ NestJS ──▶ Claude (structured output: fields + reply)
+             ◀──spoken reply────────────────────  NestJS ◀── Sarvam Bulbul (text-to-speech, per sentence)
+                                                  NestJS ──▶ Postgres · Fast2SMS · WhatsApp
+```
+
+One conversation turn:
+
+1. The user taps the mic and speaks freely. The transcript appears live.
+2. The moment they stop, a short "जी, एक second…" plays so there's no silence.
+3. Claude turns the messy speech into fields: category, description, location, urgency,
+   phone. It keeps self-corrections ("teen din, no wait, chaar din") and converts spoken
+   digits.
+4. If something required is missing, it asks for just that, in the user's language.
+5. It reads everything back and waits for a "haan". Phone and reference numbers are
+   spelled out by code, not the model, so the read-back always matches what's saved.
+6. On "haan", the complaint is filed and the user hears a reference number like `SUN-482113`.
+7. When an official marks it resolved on the dashboard, the citizen gets an SMS.
+
+## Why these choices
+
+- **Sarvam Saaras v4 in codemix mode** for speech-to-text. We tested it on 60 real clips
+  (accented Hindi from many states, read Hindi, and Hindi-English mixed speech) with
+  background noise added. It was the most accurate setting on accented and mixed speech.
+  Results and scripts are in `eval/`.
+- **Claude Sonnet 5.5 with thinking off.** In side-by-side tests it was as accurate as
+  Opus and about a second faster. A smaller model misheard phone numbers, which is the
+  one mistake this app can't make.
+- **Tap-to-talk instead of auto-detecting silence.** It's predictable in noisy streets and
+  for people who pause mid-sentence.
+- **Replies are synthesized sentence by sentence in parallel**, so the voice starts in
+  about a second instead of waiting for the whole reply.
+
+## Project layout
+
+| Path | What |
+|---|---|
+| `backend/src/assistant/domain.ts` | Everything problem-specific: purpose, fields, required fields, keywords |
+| `backend/src/assistant/llm.service.ts` | The prompt and structured output for each turn |
+| `backend/src/assistant/assistant.service.ts` | One spoken turn: LLM → read-back numbers → speech |
+| `backend/src/speech/stt.gateway.ts` | Live transcription proxy (browser ↔ Sarvam), push-to-talk |
+| `backend/src/speech/sarvam.service.ts` | Speech-to-text and text-to-speech |
+| `backend/src/tickets/` | Complaints API and status-change notifications |
+| `backend/src/notify/notify.service.ts` | SMS (Fast2SMS) with WhatsApp fallback |
+| `frontend/app/page.tsx` | Talk screen |
+| `frontend/app/dashboard/page.tsx` | Officials' dashboard |
+| `frontend/public/pcm-worklet.js` | Converts mic audio to 16 kHz PCM in the browser |
+| `eval/` | Speech-to-text accuracy tests on public Hindi/Hinglish datasets |
+
+## Develop without Docker
+
+```bash
+docker compose up -d db                          # Postgres only
+cd backend && npm install && npm run start:dev   # http://localhost:4000
+cd frontend && npm install && npm run dev        # http://localhost:3000
+```
+
+Phones only allow microphone access over HTTPS, so test on a phone with the live link
+or your own HTTPS deployment.
+
+## Speech accuracy tests
+
+```bash
+python3 -I eval/fetch_clips.py   # downloads 60 clips (needs HF_TOKEN)
+python3 -I eval/run_stt.py       # writes eval/results/summary.md (needs SARVAM_API_KEY)
+```
+
+"Sound error" compares how words sound, so Latin vs Devanagari spelling and digits vs
+number words aren't counted as mistakes.
+
+## Deployment
+
+The live demo runs the backend and Postgres on Railway and the frontend on Vercel.
+
+```bash
+railway up backend --path-as-root --service backend --detach
+cd frontend && vercel deploy --prod --yes
+```
+
+Backend variables are set in Railway (API keys, `DATABASE_URL`, `FRONTEND_ORIGIN`). The
+frontend's `NEXT_PUBLIC_API_URL` is baked in at build time, so redeploy the frontend if
+the backend URL changes.
