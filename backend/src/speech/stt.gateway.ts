@@ -1,0 +1,147 @@
+import { Logger } from '@nestjs/common';
+import { OnGatewayConnection, WebSocketGateway } from '@nestjs/websockets';
+import type { IncomingMessage } from 'node:http';
+import WebSocket from 'ws';
+import { SarvamService } from './sarvam.service.js';
+import { DOMAIN } from '../assistant/domain.js';
+
+const SARVAM_REALTIME_URL = 'wss://api.sarvam.ai/speech-to-text-realtime/ws';
+
+/**
+ * Live transcription proxy: browser -> this gateway -> Sarvam realtime STT.
+ *
+ * The browser never sees the Sarvam key. Protocol with the browser:
+ *   - binary frames: raw 16 kHz mono PCM16 audio
+ *   - text frames:   {"type":"start"} when the talk button is pressed,
+ *                    {"type":"stop"} when it is released
+ *   - we send back:  {"type":"partial"|"final","text":...,"language":...}
+ *                    {"type":"error","message":...}
+ *
+ * Push-to-talk (manual endpointing) is used instead of server VAD: it is
+ * predictable in a noisy demo hall and for users who pause mid-sentence.
+ */
+@WebSocketGateway({ path: '/ws/stt' })
+export class SttGateway implements OnGatewayConnection {
+  private readonly logger = new Logger(SttGateway.name);
+
+  constructor(private readonly sarvam: SarvamService) {}
+
+  handleConnection(client: WebSocket, req: IncomingMessage) {
+    if (!this.sarvam.hasKey) {
+      client.send(
+        JSON.stringify({
+          type: 'error',
+          message: 'Speech key not set (SARVAM_API_KEY)',
+        }),
+      );
+      client.close();
+      return;
+    }
+    const params = new URL(req.url ?? '', 'http://localhost').searchParams;
+    // saaras:v4 + codemix scored best on accented and Hinglish speech (eval/results/summary.md).
+    const model = params.get('model') ?? 'saaras:v4';
+    const query = new URLSearchParams({
+      language_code: params.get('lang') ?? 'hi-IN',
+      model,
+      stream_type: 'fast',
+      mode: params.get('mode') ?? 'codemix',
+      endpointing: 'manual',
+      encoding: 'linear16',
+      sample_rate: '16000',
+    });
+    if (model === 'saaras:v4' && DOMAIN.keyterms.length) {
+      query.set('keyterms', JSON.stringify(DOMAIN.keyterms.slice(0, 50)));
+    }
+
+    const upstream = new WebSocket(`${SARVAM_REALTIME_URL}?${query}`, {
+      headers: { 'api-subscription-key': this.sarvam.apiKey },
+    });
+    const pending: string[] = [];
+    const sendUpstream = (msg: object) => {
+      const data = JSON.stringify(msg);
+      if (upstream.readyState === WebSocket.OPEN) upstream.send(data);
+      else if (upstream.readyState === WebSocket.CONNECTING) pending.push(data);
+    };
+    const sendClient = (msg: object) => {
+      if (client.readyState === WebSocket.OPEN)
+        client.send(JSON.stringify(msg));
+    };
+
+    // Sarvam closes idle sockets (code 1008), so keep it alive between turns.
+    const keepAlive = setInterval(
+      () => sendUpstream({ event: 'ping' }),
+      15_000,
+    );
+
+    upstream.on('open', () => {
+      for (const data of pending.splice(0)) upstream.send(data);
+    });
+
+    upstream.on('message', (raw) => {
+      let msg: {
+        event: string;
+        text?: string;
+        language?: string;
+        message?: string;
+        is_fatal?: boolean;
+      };
+      try {
+        msg = JSON.parse(raw.toString());
+      } catch {
+        return;
+      }
+      if (
+        msg.event === 'transcript.partial' ||
+        msg.event === 'transcript.final'
+      ) {
+        sendClient({
+          type: msg.event === 'transcript.final' ? 'final' : 'partial',
+          text: msg.text ?? '',
+          language: msg.language ?? null,
+        });
+      } else if (msg.event === 'error') {
+        this.logger.warn(`Sarvam realtime error: ${msg.message}`);
+        sendClient({
+          type: 'error',
+          message: msg.message ?? 'Speech service error',
+        });
+      }
+    });
+
+    upstream.on('close', (code) => {
+      clearInterval(keepAlive);
+      if (code !== 1000)
+        sendClient({
+          type: 'error',
+          message: `Speech service closed (${code})`,
+        });
+      client.close();
+    });
+    upstream.on('error', (err) =>
+      this.logger.warn(`Upstream socket error: ${err.message}`),
+    );
+
+    client.on('message', (data, isBinary) => {
+      if (isBinary) {
+        sendUpstream({
+          event: 'audio_input',
+          audio: (data as Buffer).toString('base64'),
+        });
+        return;
+      }
+      try {
+        const ctrl = JSON.parse(data.toString()) as { type?: string };
+        if (ctrl.type === 'start') sendUpstream({ event: 'speech_start' });
+        if (ctrl.type === 'stop') sendUpstream({ event: 'speech_end' });
+      } catch {
+        // Ignore malformed control frames.
+      }
+    });
+
+    client.on('close', () => {
+      clearInterval(keepAlive);
+      sendUpstream({ event: 'end' });
+      setTimeout(() => upstream.close(1000), 500);
+    });
+  }
+}
