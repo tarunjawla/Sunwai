@@ -1,6 +1,7 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
 import { randomInt } from 'node:crypto';
+import { literal } from 'sequelize';
 import { Ticket, type TicketStatus } from './ticket.model.js';
 import { NotifyService, type NotifyResult } from '../notify/notify.service.js';
 import { DOMAIN, type DomainFields } from '../assistant/domain.js';
@@ -32,8 +33,12 @@ export class TicketsService {
     });
   }
 
+  /** Urgent complaints still waiting for action come first, then newest first. */
   list() {
-    return this.tickets.findAll({ order: [['createdAt', 'DESC']], limit: 200 });
+    const urgentFirst = literal(
+      `CASE WHEN "fields"->>'urgency' = 'high' AND "status" IN ('open', 'in_progress') THEN 0 ELSE 1 END`,
+    );
+    return this.tickets.findAll({ order: [urgentFirst, ['createdAt', 'DESC']], limit: 200 });
   }
 
   async get(idOrReference: string) {
