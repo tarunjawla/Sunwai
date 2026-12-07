@@ -30,6 +30,20 @@ export interface Ticket {
   createdAt: string;
 }
 
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+// Kept for this browser tab only, so a shared computer doesn't stay signed in.
+const PASSCODE_KEY = "dashboard-passcode";
+export const savePasscode = (passcode: string) => sessionStorage.setItem(PASSCODE_KEY, passcode);
+const passcodeHeader = () => ({ "X-Dashboard-Passcode": sessionStorage.getItem(PASSCODE_KEY) ?? "" });
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_URL}/api${path}`, {
     ...init,
@@ -37,7 +51,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    throw new Error(body.message ?? `Request failed (${res.status})`);
+    throw new ApiError(body.message ?? `Request failed (${res.status})`, res.status);
   }
   return res.json() as Promise<T>;
 }
@@ -49,10 +63,10 @@ export const api = {
       body: JSON.stringify({ text, conversationId }),
     }),
   fillers: () => request<{ clips: string[]; mimeType: string }>("/speech/fillers"),
-  tickets: () => request<Ticket[]>("/tickets"),
+  tickets: () => request<Ticket[]>("/tickets", { headers: passcodeHeader() }),
   updateStatus: (id: string, status: TicketStatus, notify: boolean) =>
     request<{ ticket: Ticket; notification: { channel: string; ok: boolean; detail?: string } | null }>(
       `/tickets/${id}/status`,
-      { method: "PATCH", body: JSON.stringify({ status, notify }) },
+      { method: "PATCH", headers: passcodeHeader(), body: JSON.stringify({ status, notify }) },
     ),
 };

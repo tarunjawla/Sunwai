@@ -28,6 +28,7 @@ services:
     environment:
       DATABASE_URL: postgres://voice:voice@db:5432/voice
       PORT: "4000"
+      DASHBOARD_PASSCODE: ${DASHBOARD_PASSCODE:-sunwai}
     ports:
       - "4000:4000"
     depends_on:

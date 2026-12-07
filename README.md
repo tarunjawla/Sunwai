@@ -20,7 +20,8 @@ docker compose up --build
 ```
 
 Then open **http://localhost:3000**. No `.env` or API keys are needed to start: the app
-shows its main screen, and anything that needs a key says "key not set".
+shows its main screen, and anything that needs a key says "key not set". The officials' dashboard at `/dashboard` opens with the passcode `sunwai`
+(change it with `DASHBOARD_PASSCODE` in `.env`).
 
 To use the voice features, copy `.env.example` to `.env`, add your keys, and run
 `docker compose up --build` again.
@@ -113,6 +114,7 @@ railway up backend --path-as-root --service backend --detach
 cd frontend && vercel deploy --prod --yes
 ```
 
-Backend variables are set in Railway (API keys, `DATABASE_URL`, `FRONTEND_ORIGIN`). The
+Backend variables are set in Railway (API keys, `DATABASE_URL`, `FRONTEND_ORIGIN`,
+`DASHBOARD_PASSCODE`). The
 frontend's `NEXT_PUBLIC_API_URL` is baked in at build time, so redeploy the frontend if
 the backend URL changes.

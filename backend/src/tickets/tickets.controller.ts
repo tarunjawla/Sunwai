@@ -1,6 +1,8 @@
-import { Body, Controller, Get, Param, Patch } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, UseGuards } from '@nestjs/common';
 import { IsBoolean, IsIn, IsOptional } from 'class-validator';
 import { TicketsService } from './tickets.service.js';
+import { PasscodeGuard } from './passcode.guard.js';
+import { rateLimit } from '../common/rate-limit.js';
 import { TICKET_STATUSES, type TicketStatus } from './ticket.model.js';
 
 class UpdateStatusDto {
@@ -13,6 +15,8 @@ class UpdateStatusDto {
   notify?: boolean;
 }
 
+// The limit comes first so it also slows down passcode guessing.
+@UseGuards(rateLimit(120), PasscodeGuard)
 @Controller('tickets')
 export class TicketsController {
   constructor(private readonly tickets: TicketsService) {}
