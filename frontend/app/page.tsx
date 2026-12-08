@@ -39,7 +39,7 @@ const SILENCE = (() => {
 })();
 
 export default function TalkPage() {
-  const mic = useLiveTranscription("hi-IN");
+  const mic = useLiveTranscription("hi-IN", { onSilence: () => void actions.current.finish() });
   const [bubbles, setBubbles] = useState<Bubble[]>([]);
   const [last, setLast] = useState<TurnResponse | null>(null);
   const [thinking, setThinking] = useState(false);
@@ -52,6 +52,9 @@ export default function TalkPage() {
   // silently blocked there.
   const player = useRef<HTMLAudioElement | null>(null);
   const queue = useRef<string[]>([]);
+  // Set when a reply arrives that expects an answer: once it has been spoken,
+  // the mic turns on by itself so the user doesn't have to tap.
+  const listenAfterReply = useRef(false);
 
   function getPlayer() {
     if (!player.current) {
@@ -64,7 +67,13 @@ export default function TalkPage() {
 
   function playNext() {
     const src = queue.current.shift();
-    if (!src) return;
+    if (!src) {
+      if (listenAfterReply.current) {
+        listenAfterReply.current = false;
+        void actions.current.listen();
+      }
+      return;
+    }
     const el = getPlayer();
     el.src = src;
     void el.play().catch(() => {});
@@ -81,6 +90,7 @@ export default function TalkPage() {
 
   function stopAudio() {
     queue.current = [];
+    listenAfterReply.current = false;
     const el = player.current;
     if (el && el.src !== SILENCE) el.pause();
   }
@@ -123,6 +133,8 @@ export default function TalkPage() {
       conversationId.current = res.conversationId;
       setLast(res);
       setBubbles((b) => [...b, { role: "assistant", text: res.reply }]);
+      listenAfterReply.current =
+        res.audio.length > 0 && (res.stage === "collecting" || res.stage === "confirming");
       playClips(res.audio, res.audioMimeType);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong");
@@ -131,11 +143,23 @@ export default function TalkPage() {
     }
   }
 
+  /** Stop listening and send what was heard: on a tap, or after a pause. */
+  async function finish() {
+    const text = await mic.stop();
+    await send(text);
+  }
+
+  // The audio player's and silence detector's callbacks are created once, so
+  // they reach the latest functions through this ref.
+  const actions = useRef({ finish, listen: mic.start });
+  useEffect(() => {
+    actions.current = { finish, listen: mic.start };
+  });
+
   async function onMicClick() {
     unlockAudio();
     if (mic.state === "listening") {
-      const text = await mic.stop();
-      await send(text);
+      await finish();
     } else if (mic.state === "idle") {
       stopAudio(); // let the user interrupt the assistant
       await mic.start();
@@ -143,6 +167,8 @@ export default function TalkPage() {
   }
 
   function reset() {
+    stopAudio();
+    mic.cancel();
     conversationId.current = undefined;
     setBubbles([]);
     setLast(null);
@@ -227,7 +253,7 @@ export default function TalkPage() {
           {listening ? "■" : "🎤"}
         </button>
         <p className="text-sm text-neutral-500">
-          {listening ? "बोलिए… खत्म होने पर दबाएँ · Tap when done" : busy ? "…" : "दबाकर बोलें · Tap to speak"}
+          {listening ? "सुन रही हूँ… रुकने पर अपने-आप भेज दूँगी · Listening, sends when you pause" : busy ? "…" : "दबाकर बोलें · Tap to speak"}
         </p>
 
         <form
@@ -235,6 +261,7 @@ export default function TalkPage() {
           onSubmit={(e) => {
             e.preventDefault();
             unlockAudio();
+            mic.cancel(); // typing replaces whatever the mic was hearing
             void send(typed);
             setTyped("");
           }}
