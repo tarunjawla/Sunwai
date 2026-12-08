@@ -55,7 +55,7 @@ export const FieldsSchema = z.object({
   pincode: z
     .string()
     .nullable()
-    .describe('6-digit PIN code as digits, only if the user gave it. Optional: never ask for it'),
+    .describe('6-digit PIN code as digits, converted from spoken words if needed. Null if the user doesn’t know it'),
   urgency: z
     .enum(['low', 'medium', 'high'])
     .nullable()
