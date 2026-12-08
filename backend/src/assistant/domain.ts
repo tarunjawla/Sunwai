@@ -43,7 +43,19 @@ export const FieldsSchema = z.object({
   location: z
     .string()
     .nullable()
-    .describe('Where the problem is: area, landmark, street, city. As specific as the user gave it'),
+    .describe('Where in the city the problem is: area, street, landmark. As specific as the user gave it'),
+  city: z
+    .string()
+    .nullable()
+    .describe(
+      'City or town of the problem, e.g. "Jaipur". Area names like "Malviya Nagar", "Shastri Nagar" or ' +
+        '"Sector 14" exist in many cities, so only fill this if the user said the city, or the place is ' +
+        'unmistakably in one city (e.g. "Connaught Place" is Delhi). Otherwise leave it null and ask.',
+    ),
+  pincode: z
+    .string()
+    .nullable()
+    .describe('6-digit PIN code as digits, only if the user gave it. Optional: never ask for it'),
   urgency: z
     .enum(['low', 'medium', 'high'])
     .nullable()
@@ -60,6 +72,7 @@ export const REQUIRED_FIELDS: (keyof z.infer<typeof FieldsSchema>)[] = [
   'category',
   'description',
   'location',
+  'city',
   'phone',
 ];
 
