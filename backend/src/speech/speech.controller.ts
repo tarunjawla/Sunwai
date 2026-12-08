@@ -10,7 +10,7 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { IsOptional, IsString, MaxLength } from 'class-validator';
-import { rateLimit } from '../common/rate-limit.js';
+import { PER_IP, rateLimit } from '../common/rate-limit.js';
 import { SarvamService } from './sarvam.service.js';
 import { DOMAIN } from '../assistant/domain.js';
 
@@ -25,7 +25,7 @@ class SpeakDto {
 }
 
 /** REST fallbacks for when streaming isn't available (e.g. flaky venue Wi-Fi). */
-@UseGuards(rateLimit(30))
+@UseGuards(rateLimit(PER_IP))
 @Controller('speech')
 export class SpeechController {
   constructor(private readonly sarvam: SarvamService) {}
