@@ -15,6 +15,7 @@ const FIELD_LABELS: Record<string, string> = {
   category: "समस्या / Issue",
   description: "विवरण / Details",
   location: "जगह / Location",
+  city: "शहर / City",
   urgency: "Urgency",
   name: "नाम / Name",
   phone: "फ़ोन / Phone",

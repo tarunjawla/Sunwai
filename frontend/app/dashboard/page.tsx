@@ -114,7 +114,9 @@ export default function DashboardPage() {
                 <td className="py-2 pr-3 font-mono">{t.reference}</td>
                 <td className="pr-3">{t.fields.category}</td>
                 <td className="pr-3">{t.fields.description}</td>
-                <td className="pr-3">{t.fields.location}</td>
+                <td className="pr-3">
+                  {[t.fields.location, t.fields.city, t.fields.pincode].filter(Boolean).join(", ")}
+                </td>
                 <td className={`pr-3 ${t.fields.urgency === "high" ? "font-semibold text-red-600" : ""}`}>
                   {t.fields.urgency}
                 </td>
