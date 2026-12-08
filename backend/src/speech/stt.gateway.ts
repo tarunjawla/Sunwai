@@ -2,7 +2,7 @@ import { Logger } from '@nestjs/common';
 import { OnGatewayConnection, WebSocketGateway } from '@nestjs/websockets';
 import type { IncomingMessage } from 'node:http';
 import WebSocket from 'ws';
-import { RateLimiter } from '../common/rate-limit.js';
+import { PER_IP, RateLimiter } from '../common/rate-limit.js';
 import { SarvamService } from './sarvam.service.js';
 import { DOMAIN } from '../assistant/domain.js';
 
@@ -25,7 +25,7 @@ const SARVAM_REALTIME_URL = 'wss://api.sarvam.ai/speech-to-text-realtime/ws';
 export class SttGateway implements OnGatewayConnection {
   private readonly logger = new Logger(SttGateway.name);
 
-  private readonly limiter = new RateLimiter(30);
+  private readonly limiter = new RateLimiter(PER_IP);
 
   constructor(private readonly sarvam: SarvamService) {}
 
