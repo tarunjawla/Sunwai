@@ -20,6 +20,23 @@ const FIELD_LABELS: Record<string, string> = {
   phone: "फ़ोन / Phone",
 };
 
+// A 50 ms silent WAV, played once from a tap to unlock audio on iPhone.
+const SILENCE = (() => {
+  const samples = 400; // 50 ms at 8 kHz, 8-bit mono
+  const bytes = [..."RIFF"].map((c) => c.charCodeAt(0));
+  const u32 = (n: number) => [n & 255, (n >> 8) & 255, (n >> 16) & 255, (n >> 24) & 255];
+  const u16 = (n: number) => [n & 255, (n >> 8) & 255];
+  const ascii = (t: string) => [...t].map((c) => c.charCodeAt(0));
+  const wav = [
+    ...bytes, ...u32(36 + samples), ...ascii("WAVEfmt "), ...u32(16), ...u16(1), ...u16(1),
+    ...u32(8000), ...u32(8000), ...u16(1), ...u16(8), ...ascii("data"), ...u32(samples),
+    ...new Array(samples).fill(128),
+  ];
+  let binary = "";
+  for (const b of wav) binary += String.fromCharCode(b);
+  return `data:audio/wav;base64,${typeof btoa === "function" ? btoa(binary) : ""}`;
+})();
+
 export default function TalkPage() {
   const mic = useLiveTranscription("hi-IN");
   const [bubbles, setBubbles] = useState<Bubble[]>([]);
@@ -28,38 +45,69 @@ export default function TalkPage() {
   const [typed, setTyped] = useState("");
   const [error, setError] = useState<string | null>(null);
   const conversationId = useRef<string | undefined>(undefined);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
+  // One audio element for every clip. iPhone Safari only lets a page play sound
+  // that starts from a tap, so the element is "unlocked" on the first tap and
+  // reused afterwards; a new Audio() per clip, created after the AI replies, is
+  // silently blocked there.
+  const player = useRef<HTMLAudioElement | null>(null);
+  const queue = useRef<string[]>([]);
+
+  function getPlayer() {
+    if (!player.current) {
+      const el = new Audio();
+      el.onended = playNext;
+      player.current = el;
+    }
+    return player.current;
+  }
+
+  function playNext() {
+    const src = queue.current.shift();
+    if (!src) return;
+    const el = getPlayer();
+    el.src = src;
+    void el.play().catch(() => {});
+  }
+
+  /** Call at the start of every tap handler, before any await. */
+  function unlockAudio() {
+    const el = getPlayer();
+    if (el.dataset.unlocked) return;
+    el.dataset.unlocked = "1";
+    el.src = SILENCE;
+    void el.play().catch(() => {});
+  }
+
+  function stopAudio() {
+    queue.current = [];
+    const el = player.current;
+    if (el && el.src !== SILENCE) el.pause();
+  }
+
+  /** Queues clips; they start now, or after the clip that is playing. */
+  function enqueue(srcs: string[]) {
+    queue.current.push(...srcs);
+    const el = getPlayer();
+    if (el.paused || el.ended) playNext();
+  }
 
   // Short "one second…" clips played while Claude thinks, so there's no dead air.
   const fillers = useRef<{ clips: string[]; mimeType: string } | null>(null);
-  const fillerRef = useRef<HTMLAudioElement | null>(null);
   useEffect(() => {
     api.fillers().then((f) => (fillers.current = f)).catch(() => {});
   }, []);
 
   function playFiller() {
+    stopAudio();
     const f = fillers.current;
     if (!f?.clips.length) return;
     const clip = f.clips[Math.floor(Math.random() * f.clips.length)];
-    fillerRef.current = new Audio(`data:${f.mimeType};base64,${clip}`);
-    void fillerRef.current.play();
+    enqueue([`data:${f.mimeType};base64,${clip}`]);
   }
 
   /** Plays per-sentence clips back to back, after any filler still playing. */
   function playClips(clips: string[], mimeType: string) {
-    audioRef.current?.pause();
-    const queue = [...clips];
-    const next = () => {
-      const clip = queue.shift();
-      if (!clip) return;
-      const el = new Audio(`data:${mimeType};base64,${clip}`);
-      el.onended = next;
-      audioRef.current = el;
-      void el.play();
-    };
-    const filler = fillerRef.current;
-    if (filler && !filler.paused && !filler.ended) filler.onended = next;
-    else next();
+    enqueue(clips.map((clip) => `data:${mimeType};base64,${clip}`));
   }
 
   async function send(text: string) {
@@ -83,12 +131,12 @@ export default function TalkPage() {
   }
 
   async function onMicClick() {
+    unlockAudio();
     if (mic.state === "listening") {
       const text = await mic.stop();
       await send(text);
     } else if (mic.state === "idle") {
-      audioRef.current?.pause(); // let the user interrupt the assistant
-      fillerRef.current?.pause();
+      stopAudio(); // let the user interrupt the assistant
       await mic.start();
     }
   }
@@ -185,6 +233,7 @@ export default function TalkPage() {
           className="flex w-full gap-2"
           onSubmit={(e) => {
             e.preventDefault();
+            unlockAudio();
             void send(typed);
             setTyped("");
           }}
