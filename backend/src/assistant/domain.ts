@@ -17,7 +17,7 @@ export const DOMAIN = {
   smsBrand: 'Sunwai',
   purpose:
     'Help citizens file a civic complaint (roads, water, garbage, electricity, ' +
-    'streetlights, drainage, etc.) by voice, so it can be routed to the right department and tracked.',
+    'streetlights, drainage, etc.) by voice, so officials can see and track it.',
   categories: ['roads', 'water', 'garbage', 'electricity', 'streetlight', 'drainage', 'other'] as const,
   /** Must match SARVAM_TTS_SPEAKER (default simran_enhi_customer is female) for correct Hindi grammar. */
   voiceGender: 'female' as 'female' | 'male',
