@@ -52,6 +52,16 @@ export default function DashboardPage() {
     }
   }
 
+  async function resend(t: Ticket) {
+    try {
+      const { notification: n } = await api.resendMessage(t.id);
+      setMessage(`${t.reference}: message ${n?.ok ? "sent" : `failed (${n?.detail ?? "no phone number"})`}`);
+      void load();
+    } catch (err) {
+      showError(err);
+    }
+  }
+
   if (!tickets) {
     return (
       <main className="mx-auto w-full max-w-sm px-4 py-16">
@@ -133,6 +143,14 @@ export default function DashboardPage() {
                       </option>
                     ))}
                   </select>
+                  {t.events.findLast((e) => e.kind === "message")?.ok === false && (
+                    <p className="mt-1 text-red-600">
+                      Message not sent{" "}
+                      <button onClick={() => void resend(t)} className="underline">
+                        Send again
+                      </button>
+                    </p>
+                  )}
                 </td>
               </tr>
             ))}

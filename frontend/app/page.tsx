@@ -1,14 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
-import { api, type TurnResponse } from "@/lib/api";
-import { useLiveTranscription } from "@/lib/useLiveTranscription";
-
-interface Bubble {
-  role: "user" | "assistant";
-  text: string;
-}
+import { useConversation } from "@/lib/useConversation";
 
 // Labels for the details card. Keep in sync with backend/src/assistant/domain.ts.
 const FIELD_LABELS: Record<string, string> = {
@@ -21,159 +15,9 @@ const FIELD_LABELS: Record<string, string> = {
   phone: "फ़ोन / Phone",
 };
 
-// A 50 ms silent WAV, played once from a tap to unlock audio on iPhone.
-const SILENCE = (() => {
-  const samples = 400; // 50 ms at 8 kHz, 8-bit mono
-  const bytes = [..."RIFF"].map((c) => c.charCodeAt(0));
-  const u32 = (n: number) => [n & 255, (n >> 8) & 255, (n >> 16) & 255, (n >> 24) & 255];
-  const u16 = (n: number) => [n & 255, (n >> 8) & 255];
-  const ascii = (t: string) => [...t].map((c) => c.charCodeAt(0));
-  const wav = [
-    ...bytes, ...u32(36 + samples), ...ascii("WAVEfmt "), ...u32(16), ...u16(1), ...u16(1),
-    ...u32(8000), ...u32(8000), ...u16(1), ...u16(8), ...ascii("data"), ...u32(samples),
-    ...new Array(samples).fill(128),
-  ];
-  let binary = "";
-  for (const b of wav) binary += String.fromCharCode(b);
-  return `data:audio/wav;base64,${typeof btoa === "function" ? btoa(binary) : ""}`;
-})();
-
 export default function TalkPage() {
-  const mic = useLiveTranscription("hi-IN", { onSilence: () => void actions.current.finish() });
-  const [bubbles, setBubbles] = useState<Bubble[]>([]);
-  const [last, setLast] = useState<TurnResponse | null>(null);
-  const [thinking, setThinking] = useState(false);
+  const { bubbles, last, thinking, mic, error, canRetry, onMicTap, retry, sendTyped, reset } = useConversation();
   const [typed, setTyped] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const conversationId = useRef<string | undefined>(undefined);
-  // One audio element for every clip. iPhone Safari only lets a page play sound
-  // that starts from a tap, so the element is "unlocked" on the first tap and
-  // reused afterwards; a new Audio() per clip, created after the AI replies, is
-  // silently blocked there.
-  const player = useRef<HTMLAudioElement | null>(null);
-  const queue = useRef<string[]>([]);
-  // Set when a reply arrives that expects an answer: once it has been spoken,
-  // the mic turns on by itself so the user doesn't have to tap.
-  const listenAfterReply = useRef(false);
-
-  function getPlayer() {
-    if (!player.current) {
-      const el = new Audio();
-      el.onended = playNext;
-      player.current = el;
-    }
-    return player.current;
-  }
-
-  function playNext() {
-    const src = queue.current.shift();
-    if (!src) {
-      if (listenAfterReply.current) {
-        listenAfterReply.current = false;
-        void actions.current.listen();
-      }
-      return;
-    }
-    const el = getPlayer();
-    el.src = src;
-    void el.play().catch(() => {});
-  }
-
-  /** Call at the start of every tap handler, before any await. */
-  function unlockAudio() {
-    const el = getPlayer();
-    if (el.dataset.unlocked) return;
-    el.dataset.unlocked = "1";
-    el.src = SILENCE;
-    void el.play().catch(() => {});
-  }
-
-  function stopAudio() {
-    queue.current = [];
-    listenAfterReply.current = false;
-    const el = player.current;
-    if (el && el.src !== SILENCE) el.pause();
-  }
-
-  /** Queues clips; they start now, or after the clip that is playing. */
-  function enqueue(srcs: string[]) {
-    queue.current.push(...srcs);
-    const el = getPlayer();
-    if (el.paused || el.ended) playNext();
-  }
-
-  // Short "one second…" clips played while Claude thinks, so there's no dead air.
-  const fillers = useRef<{ clips: string[]; mimeType: string } | null>(null);
-  useEffect(() => {
-    api.fillers().then((f) => (fillers.current = f)).catch(() => {});
-  }, []);
-
-  function playFiller() {
-    stopAudio();
-    const f = fillers.current;
-    if (!f?.clips.length) return;
-    const clip = f.clips[Math.floor(Math.random() * f.clips.length)];
-    enqueue([`data:${f.mimeType};base64,${clip}`]);
-  }
-
-  /** Plays per-sentence clips back to back, after any filler still playing. */
-  function playClips(clips: string[], mimeType: string) {
-    enqueue(clips.map((clip) => `data:${mimeType};base64,${clip}`));
-  }
-
-  async function send(text: string) {
-    const clean = text.trim();
-    if (!clean) return;
-    playFiller();
-    setBubbles((b) => [...b, { role: "user", text: clean }]);
-    setThinking(true);
-    setError(null);
-    try {
-      const res = await api.turn(clean, conversationId.current);
-      conversationId.current = res.conversationId;
-      setLast(res);
-      setBubbles((b) => [...b, { role: "assistant", text: res.reply }]);
-      listenAfterReply.current =
-        res.audio.length > 0 && (res.stage === "collecting" || res.stage === "confirming");
-      playClips(res.audio, res.audioMimeType);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Something went wrong");
-    } finally {
-      setThinking(false);
-    }
-  }
-
-  /** Stop listening and send what was heard: on a tap, or after a pause. */
-  async function finish() {
-    const text = await mic.stop();
-    await send(text);
-  }
-
-  // The audio player's and silence detector's callbacks are created once, so
-  // they reach the latest functions through this ref.
-  const actions = useRef({ finish, listen: mic.start });
-  useEffect(() => {
-    actions.current = { finish, listen: mic.start };
-  });
-
-  async function onMicClick() {
-    unlockAudio();
-    if (mic.state === "listening") {
-      await finish();
-    } else if (mic.state === "idle") {
-      stopAudio(); // let the user interrupt the assistant
-      await mic.start();
-    }
-  }
-
-  function reset() {
-    stopAudio();
-    mic.cancel();
-    conversationId.current = undefined;
-    setBubbles([]);
-    setLast(null);
-    setError(null);
-  }
 
   const listening = mic.state === "listening";
   const busy = mic.state === "connecting" || mic.state === "finishing" || thinking;
@@ -238,11 +82,20 @@ export default function TalkPage() {
         </section>
       )}
 
-      {(error || mic.error) && <p className="text-center text-red-600">{error ?? mic.error}</p>}
+      {error && (
+        <div role="alert" className="text-center text-red-600">
+          <p>{error}</p>
+          {canRetry && (
+            <button onClick={retry} className="mt-2 rounded-lg border border-red-600 px-4 py-2 font-medium">
+              फिर भेजें · Try again
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="flex flex-col items-center gap-3 pb-4">
         <button
-          onClick={onMicClick}
+          onClick={() => void onMicTap()}
           disabled={busy}
           aria-label={listening ? "Stop and send" : "Start speaking"}
           className={`h-28 w-28 rounded-full text-5xl text-white shadow-lg transition disabled:opacity-60 ${
@@ -260,9 +113,7 @@ export default function TalkPage() {
           className="flex w-full gap-2"
           onSubmit={(e) => {
             e.preventDefault();
-            unlockAudio();
-            mic.cancel(); // typing replaces whatever the mic was hearing
-            void send(typed);
+            sendTyped(typed);
             setTyped("");
           }}
         >
@@ -280,11 +131,6 @@ export default function TalkPage() {
           <button onClick={reset} className="text-sm text-neutral-500 underline">
             New complaint
           </button>
-        )}
-        {last && (
-          <p className="text-xs text-neutral-400">
-            LLM {last.timings.llmMs} ms · voice {last.timings.ttsMs} ms
-          </p>
         )}
       </div>
     </main>

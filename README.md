@@ -95,6 +95,22 @@ cd frontend && npm install && npm run dev        # http://localhost:3000
 Phones only allow microphone access over HTTPS, so test on a phone with the live link
 or your own HTTPS deployment.
 
+## When something fails
+
+Callers may be on a weak connection, so each step can fail without losing what they said:
+
+| What fails | What happens |
+|---|---|
+| Live transcription is slow, drops or never opens | Each turn is also recorded on the phone and sent in one piece |
+| The internet is down | What was said is kept, with a "Try again" button; it also retries by itself once back online |
+| The reply is lost on the way | The phone asks again with the same turn id and gets the same answer (`turn_receipts`) |
+| "Yes" is sent twice at once | Turns of one conversation run one at a time, so one complaint is filed |
+| The page is refreshed | The conversation comes back, for up to 30 minutes |
+| The AI fails twice | The caller is asked to repeat, and the details collected so far are kept |
+| Two complaints get the same reference | The database refuses the second, and another is picked |
+| An SMS fails | The status is still saved. The dashboard shows it and can send it again |
+| The database is down | `/api/health` answers 503, so a broken release doesn't go live |
+
 ## Speech accuracy tests
 
 ```bash

@@ -23,6 +23,11 @@ const BAD_PHONE: Record<Lang, string> = {
   en: "That mobile number doesn't look right. Could you say all ten digits again?",
 };
 
+const BAD_PIN: Record<Lang, string> = {
+  hi: 'पिन कोड छह अंकों का होता है। फिर से बताइए? नहीं पता तो कोई बात नहीं।',
+  en: "A PIN code has six digits. Could you say it again? It's fine if you don't know it.",
+};
+
 /** Played when the AI can't be reached. The conversation is kept, so nothing said so far is lost. */
 export const SAY_AGAIN: Record<Lang, string> = {
   hi: 'माफ़ कीजिए, मुझे ठीक से सुनाई नहीं दिया। क्या आप फिर से बता सकते हैं?',
@@ -54,6 +59,11 @@ export function checkTurn(
   if (missing) {
     const badPhone = missing === 'phone' && turn.fields.phone;
     return { ...turn, fields, stage: 'collecting', reply: badPhone ? BAD_PHONE[lang] : ASK[missing][lang] };
+  }
+
+  // Dropped, so someone who doesn't know the right one isn't asked forever.
+  if (digitsOf(fields.pincode) && !/^[1-9]\d{5}$/.test(digitsOf(fields.pincode))) {
+    return { ...turn, fields: { ...fields, pincode: null }, stage: 'collecting', reply: BAD_PIN[lang] };
   }
 
   // The numbers must be the ones the user heard, or they need to hear them again.

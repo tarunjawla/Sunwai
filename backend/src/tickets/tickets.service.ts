@@ -1,8 +1,9 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
 import { randomInt } from 'node:crypto';
-import { literal } from 'sequelize';
+import { literal, UniqueConstraintError, type Transaction } from 'sequelize';
 import { Ticket, type TicketStatus } from './ticket.model.js';
+import { TicketEvent } from './ticket-event.model.js';
 import { NotifyService, type NotifyResult } from '../notify/notify.service.js';
 import { DOMAIN, type DomainFields } from '../assistant/domain.js';
 
@@ -13,32 +14,57 @@ const STATUS_TEXT: Record<TicketStatus, { hi: string; en: string }> = {
   rejected: { hi: 'बंद कर दी गई है', en: 'has been closed' },
 };
 
+const REFERENCE_TRIES = 5;
+
 @Injectable()
 export class TicketsService {
   private readonly logger = new Logger(TicketsService.name);
 
   constructor(
     @InjectModel(Ticket) private readonly tickets: typeof Ticket,
+    @InjectModel(TicketEvent) private readonly events: typeof TicketEvent,
     private readonly notify: NotifyService,
   ) {}
 
-  async create(fields: DomainFields, language: string | null, conversationId: string) {
+  /**
+   * References are random, so two can clash. The database refuses the second one
+   * and this tries another. Each try is its own savepoint: without it, Postgres
+   * would cancel the whole transaction on the first clash.
+   */
+  async create(
+    fields: DomainFields,
+    language: string | null,
+    conversationId: string,
+    transaction?: Transaction,
+  ): Promise<Ticket> {
     const prefix = DOMAIN.smsBrand.slice(0, 3).toUpperCase();
-    return this.tickets.create({
-      reference: `${prefix}-${randomInt(1000, 9999)}${randomInt(10, 99)}`,
-      fields,
-      phone: fields.phone,
-      language,
-      conversationId,
-    });
+    for (let tries = 1; ; tries++) {
+      const reference = `${prefix}-${randomInt(100_000, 1_000_000)}`;
+      try {
+        return await this.tickets.sequelize!.transaction({ transaction }, (savepoint) =>
+          this.tickets.create(
+            { reference, fields, phone: fields.phone, language, conversationId },
+            { transaction: savepoint },
+          ),
+        );
+      } catch (err) {
+        if (!(err instanceof UniqueConstraintError) || tries === REFERENCE_TRIES) throw err;
+        this.logger.warn(`Reference ${reference} is taken, trying another`);
+      }
+    }
   }
 
-  /** Urgent complaints still waiting for action come first, then newest first. */
-  list() {
+  /** Urgent complaints still waiting for action come first, then newest first. Includes each one's history. */
+  async list() {
     const urgentFirst = literal(
       `CASE WHEN "fields"->>'urgency' = 'high' AND "status" IN ('open', 'in_progress') THEN 0 ELSE 1 END`,
     );
-    return this.tickets.findAll({ order: [urgentFirst, ['createdAt', 'DESC']], limit: 200 });
+    const tickets = await this.tickets.findAll({ order: [urgentFirst, ['createdAt', 'DESC']], limit: 200 });
+    const events = await this.events.findAll({
+      where: { ticketId: tickets.map((t) => t.id) },
+      order: [['createdAt', 'ASC']],
+    });
+    return tickets.map((t) => ({ ...t.toJSON(), events: events.filter((e) => e.ticketId === t.id) }));
   }
 
   async get(idOrReference: string) {
@@ -53,15 +79,33 @@ export class TicketsService {
   /** Changes status and tells the citizen. Returns how the notification went. */
   async updateStatus(id: string, status: TicketStatus, notify: boolean) {
     const ticket = await this.get(id);
-    ticket.status = status;
-    await ticket.save();
+    // A double click must not send (and pay for) the same SMS twice.
+    if (ticket.status === status) return { ticket, notification: null };
 
-    let notification: NotifyResult | null = null;
-    if (notify && ticket.phone) {
-      notification = await this.notify.send(ticket.phone, this.statusMessage(ticket));
-      this.logger.log(`Notify ${ticket.reference}: ${notification.channel} ok=${notification.ok}`);
+    await this.tickets.sequelize!.transaction(async (transaction) => {
+      await ticket.update({ status }, { transaction });
+      await this.events.create({ ticketId: ticket.id, kind: 'status', status }, { transaction });
+    });
+    return { ticket, notification: notify ? await this.tellCitizen(ticket) : null };
+  }
+
+  /** Sends the current status again, for when the first message failed. */
+  async resendMessage(id: string) {
+    const ticket = await this.get(id);
+    return { ticket, notification: await this.tellCitizen(ticket) };
+  }
+
+  /** Never throws: the status is already saved, so a failed message must not look like a failed change. */
+  private async tellCitizen(ticket: Ticket): Promise<NotifyResult | null> {
+    if (!ticket.phone) return null;
+    const result = await this.notify.send(ticket.phone, this.statusMessage(ticket));
+    this.logger.log(`Notify ${ticket.reference}: ${result.channel} ok=${result.ok}`);
+    try {
+      await this.events.create({ ticketId: ticket.id, kind: 'message', status: ticket.status, ...result });
+    } catch (err) {
+      this.logger.error(`Could not record the message for ${ticket.reference}: ${(err as Error).message}`);
     }
-    return { ticket, notification };
+    return result;
   }
 
   private statusMessage(ticket: Ticket): string {

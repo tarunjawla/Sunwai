@@ -42,6 +42,12 @@ describe('checkTurn', () => {
     expect(out.reply).toContain('दस अंक');
   });
 
+  it.each(['3020', '012345'])('asks again for the invalid PIN code %s and drops it', (pincode) => {
+    const out = checkTurn({ stage: 'collecting', fields: {} }, turn({ stage: 'confirming' }, { pincode }));
+    expect(out).toMatchObject({ stage: 'collecting', fields: { pincode: null } });
+    expect(out.reply).toContain('पिन कोड');
+  });
+
   it('saves a number said with +91 as ten digits', () => {
     expect(checkTurn(readBackDone, turn({}, { phone: '+91 98765 43210' }))).toMatchObject({
       stage: 'confirmed',

@@ -1,8 +1,12 @@
 import { Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
-import { Conversation } from './conversation.model.js';
+import { randomUUID } from 'node:crypto';
+import type { Transaction } from 'sequelize';
+import { Conversation, type Turn } from './conversation.model.js';
+import { TurnReceipt } from './turn-receipt.model.js';
 import { LlmService, type TurnResult } from './llm.service.js';
 import { SAY_AGAIN, checkTurn, langOf } from './filing-checks.js';
+import { QueuePerKey } from '../common/queue-per-key.js';
 import { retryOnce } from '../common/retry.js';
 import { SarvamService } from '../speech/sarvam.service.js';
 import { TicketsService } from '../tickets/tickets.service.js';
@@ -21,6 +25,12 @@ export interface TurnResponse {
   timings: { llmMs: number; ttsMs: number };
 }
 
+/** What a saved turn keeps: everything but the audio. */
+type Answer = Omit<TurnResponse, 'audio' | 'audioMimeType'>;
+
+/** After this long, a refreshed page starts afresh: someone else may be using the phone or kiosk. */
+const RESUME_WITHIN_MS = 30 * 60_000;
+
 /** One spoken turn: user text -> Claude -> spoken reply, plus ticket creation on confirm. */
 @Injectable()
 export class AssistantService {
@@ -28,73 +38,119 @@ export class AssistantService {
 
   constructor(
     @InjectModel(Conversation) private readonly conversations: typeof Conversation,
+    @InjectModel(TurnReceipt) private readonly receipts: typeof TurnReceipt,
     private readonly llm: LlmService,
     private readonly sarvam: SarvamService,
     private readonly tickets: TicketsService,
   ) {}
 
-  async turn(conversationId: string | undefined, text: string, speak = true): Promise<TurnResponse> {
+  private readonly queue = new QueuePerKey();
+
+  /**
+   * Turns of one conversation run one at a time, so two "yes" messages sent at
+   * the same moment can't both file the complaint. Sending a `turnId` again
+   * returns the first answer.
+   */
+  async turn(conversationId: string | undefined, text: string, speak = true, turnId?: string): Promise<TurnResponse> {
+    const answer = await this.queue.run(conversationId ?? turnId ?? randomUUID(), async () => {
+      const receipt = turnId ? await this.receipts.findByPk(turnId) : null;
+      return receipt ? (receipt.answer as Answer) : this.handle(conversationId, text, turnId);
+    });
+
+    const started = Date.now();
+    const audio = speak ? await this.speak(answer.reply, answer.replyLanguage) : [];
+    return {
+      ...answer,
+      audio,
+      audioMimeType: this.sarvam.ttsMimeType,
+      timings: { ...answer.timings, ttsMs: Date.now() - started },
+    };
+  }
+
+  /** The conversation so far, for a page that was refreshed or closed by accident. */
+  async resume(conversationId: string) {
+    const convo = await this.conversations.findByPk(conversationId);
+    if (!convo || Date.now() - convo.updatedAt.getTime() > RESUME_WITHIN_MS) {
+      throw new NotFoundException('Conversation not found');
+    }
+    const filed = convo.ticketId ? await this.tickets.get(convo.ticketId) : null;
+    const lang = convo.language ?? 'hi-IN';
+    return {
+      conversationId: convo.id,
+      stage: convo.stage,
+      fields: convo.fields,
+      replyLanguage: lang,
+      turns: convo.turns.map((t): Turn => ({ ...t, text: withPhone(t.text, convo.fields.phone, lang) })),
+      ticket: filed && { id: filed.id, reference: filed.reference },
+    };
+  }
+
+  private async handle(conversationId: string | undefined, text: string, turnId?: string): Promise<Answer> {
     const convo = conversationId
       ? await this.conversations.findByPk(conversationId)
       : await this.conversations.create({});
     if (!convo) throw new NotFoundException('Conversation not found');
 
-    const t0 = Date.now();
-    const stageBefore = convo.stage;
+    const started = Date.now();
     const result = checkTurn(convo, await this.understand(convo, text));
-    const llmMs = Date.now() - t0;
+    const llmMs = Date.now() - started;
+    const agreed = convo.stage === 'confirming' && result.stage === 'confirmed';
 
-    convo.turns = [...convo.turns, { role: 'user', text }, { role: 'assistant', text: result.reply }];
-    convo.fields = result.fields;
-    convo.stage = result.stage;
-    convo.language = result.reply_language;
+    // All or nothing: a crash halfway can't leave a complaint filed that the
+    // conversation doesn't know about, which the caller would then file again.
+    return this.conversations.sequelize!.transaction(async (transaction) => {
+      const ticket = agreed ? await this.file(convo, result, transaction) : null;
+      await convo.update(
+        {
+          turns: [...convo.turns, { role: 'user', text }, { role: 'assistant', text: result.reply }],
+          fields: result.fields,
+          stage: result.stage,
+          language: result.reply_language,
+          ...(ticket && { ticketId: ticket.id }),
+        },
+        { transaction },
+      );
 
-    let ticket: TurnResponse['ticket'] = null;
-    if (stageBefore === 'confirming' && result.stage === 'confirmed') {
-      // Someone can report a second problem in the same conversation. Saying yes
-      // twice to the same one must not file it twice.
-      const filed = convo.ticketId ? await this.tickets.get(convo.ticketId) : null;
-      const saved =
-        filed && sameComplaint(filed.fields, result.fields)
-          ? filed
-          : await this.tickets.create(result.fields, result.reply_language, convo.id);
-      convo.ticketId = saved.id;
-      ticket = { id: saved.id, reference: saved.reference };
+      let reply = withPhone(result.reply, result.fields.phone, result.reply_language);
+      // Speak the reference number so the user can note it down.
+      if (ticket) reply += ` ${spokenReference(ticket.reference, result.reply_language)}`;
+
+      const answer: Answer = {
+        conversationId: convo.id,
+        stage: result.stage,
+        fields: result.fields,
+        reply,
+        replyLanguage: result.reply_language,
+        ticket,
+        timings: { llmMs, ttsMs: 0 },
+      };
+      if (turnId) await this.receipts.create({ turnId, answer }, { transaction });
+      return answer;
+    });
+  }
+
+  /**
+   * Someone can report a second problem in the same conversation, which gets its
+   * own ticket. Saying yes twice to the same one returns the ticket it already has.
+   */
+  private async file(convo: Conversation, result: TurnResult, transaction: Transaction) {
+    const filed = convo.ticketId ? await this.tickets.get(convo.ticketId) : null;
+    const { id, reference } =
+      filed && sameComplaint(filed.fields, result.fields)
+        ? filed
+        : await this.tickets.create(result.fields, result.reply_language, convo.id, transaction);
+    return { id, reference };
+  }
+
+  private async speak(reply: string, language: string): Promise<string[]> {
+    try {
+      const clips = await this.sarvam.synthesizeSentences(reply, language);
+      return clips.map((c) => c.toString('base64'));
+    } catch (err) {
+      // The text reply is still useful on screen if TTS fails.
+      this.logger.warn(`TTS failed: ${(err as Error).message}`);
+      return [];
     }
-    await convo.save();
-
-    // Numbers are spelled out in code, not by the LLM, which can miscount repeated
-    // digits ("1 1 1" vs "1 1"). The read-back must match exactly what was saved.
-    let reply = result.reply.replace(
-      /\{phone\}/g,
-      spokenDigits(result.fields.phone ?? '', result.reply_language),
-    );
-    // Speak the reference number so the user can note it down.
-    if (ticket) reply += ` ${spokenReference(ticket.reference, result.reply_language)}`;
-
-    const t1 = Date.now();
-    let audio: string[] = [];
-    if (speak) {
-      try {
-        const clips = await this.sarvam.synthesizeSentences(reply, result.reply_language);
-        audio = clips.map((c) => c.toString('base64'));
-      } catch (err) {
-        // The text reply is still useful on screen if TTS fails.
-        this.logger.warn(`TTS failed: ${(err as Error).message}`);
-      }
-    }
-
-    return {
-      conversationId: convo.id,
-      stage: convo.stage,
-      fields: convo.fields,
-      reply,
-      replyLanguage: result.reply_language,
-      audio,
-      audioMimeType: this.sarvam.ttsMimeType,
-      ticket,
-      timings: { llmMs, ttsMs: Date.now() - t1 },
-    };
   }
 
   /** Asks the AI what was meant. If it fails twice, asks the user to repeat and changes nothing else. */
@@ -115,6 +171,14 @@ export class AssistantService {
       };
     }
   }
+}
+
+/**
+ * Numbers are spelled out in code, not by the LLM, which can miscount repeated
+ * digits ("1 1 1" vs "1 1"). The read-back must match exactly what was saved.
+ */
+function withPhone(reply: string, phone: string | null | undefined, language: string): string {
+  return reply.replace(/\{phone\}/g, spokenDigits(phone ?? '', language));
 }
 
 function sameComplaint(a: DomainFields, b: DomainFields): boolean {
