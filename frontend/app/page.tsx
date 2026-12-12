@@ -111,6 +111,7 @@ export default function TalkPage() {
             started={started}
             filed={Boolean(filed)}
             say={say}
+            phrase={talk.phrase}
             holding={talk.holding}
             letGo={hold.letGo}
             button={hold.button}
@@ -166,20 +167,22 @@ interface TalkButtonProps {
   started: boolean;
   filed: boolean;
   say: Say;
+  /** Said aloud while the AI works out a reply. */
+  phrase: string | null;
   holding: boolean;
   /** Held for the first time on a phone, which can only listen once the finger lifts. */
   letGo: boolean;
   button: ButtonHTMLAttributes<HTMLButtonElement>;
 }
 
-function TalkButton({ phase, level, confirming, started, filed, say, holding, letGo, button }: TalkButtonProps) {
+function TalkButton({ phase, level, confirming, started, filed, say, phrase, holding, letGo, button }: TalkButtonProps) {
   const listening = phase === "listening";
   const busy = phase === "thinking" || phase === "opening";
   const title = letGo
     ? say("छोड़िए, फिर बोलिए", "Let go, then speak")
     : listening
     ? say("बोलिए, मैं सुन रही हूँ", "Go ahead, I'm listening")
-    : phase === "thinking" ? say("समझ रही हूँ…", "Working it out…")
+    : phase === "thinking" ? (phrase ?? say("एक second…", "One moment…"))
     : phase === "opening" ? say("माइक चालू हो रहा है…", "Turning the mic on…")
     : phase === "speaking" ? say("बीच में बोलने के लिए दबाएँ", "Tap to interrupt")
     : filed ? say("एक और शिकायत", "File another")

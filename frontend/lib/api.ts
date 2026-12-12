@@ -150,7 +150,6 @@ export const api = {
       repeatable: true,
     });
   },
-  fillers: () => request<{ clips: string[]; mimeType: string }>("/speech/fillers", { repeatable: true }),
   tickets: () => request<Ticket[]>("/tickets", { headers: passcodeHeader() }),
   updateStatus: (id: string, status: TicketStatus, notify: boolean) =>
     request<{ ticket: Ticket; notification: Notification | null }>(`/tickets/${id}/status`, {

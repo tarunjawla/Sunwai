@@ -21,8 +21,6 @@ export const DOMAIN = {
   categories: ['roads', 'water', 'garbage', 'electricity', 'streetlight', 'drainage', 'other'] as const,
   /** Must match SARVAM_TTS_SPEAKER (default simran_enhi_customer is female) for correct Hindi grammar. */
   voiceGender: 'female' as 'female' | 'male',
-  /** Played instantly while the assistant thinks, so the user never hears silence. */
-  fillers: ['जी, एक second…', 'ठीक है, देख रही हूँ…', 'अच्छा, समझ गई…'],
   /**
    * Words speech recognition should expect (Saaras v4 "keyterms", max 50).
    * Add the jargon, place names and English loan-words your users will say.
