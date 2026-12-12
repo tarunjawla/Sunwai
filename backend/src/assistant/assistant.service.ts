@@ -10,6 +10,7 @@ import { QueuePerKey } from '../common/queue-per-key.js';
 import { retryOnce } from '../common/retry.js';
 import { SarvamService } from '../speech/sarvam.service.js';
 import { TicketsService } from '../tickets/tickets.service.js';
+import { departmentOf, type Department } from './departments.js';
 import type { DomainFields } from './domain.js';
 
 export interface TurnResponse {
@@ -22,6 +23,8 @@ export interface TurnResponse {
   audio: string[];
   audioMimeType: string;
   ticket: { id: string; reference: string } | null;
+  /** Who usually handles this, once everything needed to tell is known. */
+  department: Department | null;
   timings: { llmMs: number; ttsMs: number };
 }
 
@@ -82,6 +85,7 @@ export class AssistantService {
       replyLanguage: lang,
       turns: convo.turns.map((t): Turn => ({ ...t, text: withPhone(t.text, convo.fields.phone, lang) })),
       ticket: filed && { id: filed.id, reference: filed.reference },
+      department: filed ? departmentOf(filed.fields) : settledDepartment(convo.stage, convo.fields),
     };
   }
 
@@ -111,9 +115,13 @@ export class AssistantService {
         { transaction },
       );
 
+      const department = settledDepartment(result.stage, result.fields);
       let reply = withPhone(result.reply, result.fields.phone, result.reply_language);
       // Speak the reference number so the user can note it down.
-      if (ticket) reply += ` ${spokenReference(ticket.reference, result.reply_language)}`;
+      if (ticket) {
+        if (department && department.key !== 'undecided') reply += ` ${spokenDepartment(department, result.reply_language)}`;
+        reply += ` ${spokenReference(ticket.reference, result.reply_language)}`;
+      }
 
       const answer: Answer = {
         conversationId: convo.id,
@@ -122,6 +130,7 @@ export class AssistantService {
         reply,
         replyLanguage: result.reply_language,
         ticket,
+        department,
         timings: { llmMs, ttsMs: 0 },
       };
       if (turnId) await this.receipts.create({ turnId, answer }, { transaction });
@@ -179,6 +188,17 @@ export class AssistantService {
  */
 function withPhone(reply: string, phone: string | null | undefined, language: string): string {
   return reply.replace(/\{phone\}/g, spokenDigits(phone ?? '', language));
+}
+
+function settledDepartment(stage: Conversation['stage'], fields: Partial<DomainFields>): Department | null {
+  return stage === 'confirming' || stage === 'confirmed' ? departmentOf(fields) : null;
+}
+
+/** "Usually": who owns a road can differ, and nothing has been sent to them. */
+function spokenDepartment(department: Department, language: string): string {
+  return language.startsWith('en')
+    ? `This is usually handled by ${department.en.replace(/ \(.*\)/, '')}.`
+    : `इसकी ज़िम्मेदारी आमतौर पर ${department.hi} की होती है।`;
 }
 
 function sameComplaint(a: DomainFields, b: DomainFields): boolean {

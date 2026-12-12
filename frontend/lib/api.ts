@@ -1,9 +1,18 @@
+import type { DepartmentKey } from "./departments";
+
 export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
 
 /** ws://… or wss://… form of the API URL, for the live transcription socket. */
 export const WS_URL = API_URL.replace(/^http/, "ws") + "/ws/stt";
 
 export type Stage = "collecting" | "confirming" | "confirmed" | "cancelled";
+
+/** Who usually handles a complaint, under its local name. */
+export interface Department {
+  key: DepartmentKey;
+  hi: string;
+  en: string;
+}
 
 /** Where a conversation stands. */
 export interface Answer {
@@ -12,6 +21,8 @@ export interface Answer {
   fields: Record<string, string | null>;
   replyLanguage: string;
   ticket: { id: string; reference: string } | null;
+  /** Null until everything needed to tell is known. */
+  department: Department | null;
 }
 
 export interface Speech {
@@ -30,7 +41,7 @@ export type TicketStatus = "open" | "in_progress" | "resolved" | "rejected";
 /** Something that happened after filing. "message" is an SMS or WhatsApp to the citizen. */
 export interface TicketEvent {
   id: string;
-  kind: "status" | "message";
+  kind: "status" | "message" | "department";
   status: TicketStatus;
   channel: string | null;
   ok: boolean | null;
@@ -48,6 +59,7 @@ export interface Ticket {
   id: string;
   reference: string;
   fields: Record<string, string | null>;
+  department: Department;
   phone: string | null;
   language: string | null;
   status: TicketStatus;
@@ -146,6 +158,12 @@ export const api = {
       headers: passcodeHeader(),
       body: JSON.stringify({ status, notify }),
       timeoutMs: 40_000, // waits for the SMS service
+    }),
+  changeDepartment: (id: string, department: DepartmentKey) =>
+    request<{ department: Department }>(`/tickets/${id}/department`, {
+      method: "PATCH",
+      headers: passcodeHeader(),
+      body: JSON.stringify({ department }),
     }),
   resendMessage: (id: string) =>
     request<{ ticket: Ticket; notification: Notification | null }>(`/tickets/${id}/message`, {

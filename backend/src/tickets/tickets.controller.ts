@@ -3,6 +3,7 @@ import { IsBoolean, IsIn, IsOptional } from 'class-validator';
 import { TicketsService } from './tickets.service.js';
 import { PasscodeGuard } from './passcode.guard.js';
 import { rateLimit } from '../common/rate-limit.js';
+import { DEPARTMENT_KEYS, type DepartmentKey } from '../assistant/departments.js';
 import { TICKET_STATUSES, type TicketStatus } from './ticket.model.js';
 
 class UpdateStatusDto {
@@ -13,6 +14,11 @@ class UpdateStatusDto {
   @IsOptional()
   @IsBoolean()
   notify?: boolean;
+}
+
+class ChangeDepartmentDto {
+  @IsIn(DEPARTMENT_KEYS)
+  department: DepartmentKey;
 }
 
 // The limit comes first so it also slows down passcode guessing.
@@ -35,6 +41,11 @@ export class TicketsController {
   @Patch(':id/status')
   updateStatus(@Param('id') id: string, @Body() dto: UpdateStatusDto) {
     return this.tickets.updateStatus(id, dto.status, dto.notify ?? true);
+  }
+
+  @Patch(':id/department')
+  changeDepartment(@Param('id') id: string, @Body() dto: ChangeDepartmentDto) {
+    return this.tickets.changeDepartment(id, dto.department);
   }
 
   @Post(':id/message')

@@ -1,5 +1,5 @@
 import { Column, DataType, Default, Model, PrimaryKey, Table, Unique } from 'sequelize-typescript';
-import type { DomainFields } from '../assistant/domain.js';
+import type { FiledFields } from '../assistant/departments.js';
 
 export const TICKET_STATUSES = ['open', 'in_progress', 'resolved', 'rejected'] as const;
 export type TicketStatus = (typeof TICKET_STATUSES)[number];
@@ -18,7 +18,7 @@ export class Ticket extends Model {
   declare reference: string;
 
   @Column(DataType.JSONB)
-  declare fields: DomainFields;
+  declare fields: FiledFields;
 
   @Column(DataType.STRING)
   declare phone: string | null;

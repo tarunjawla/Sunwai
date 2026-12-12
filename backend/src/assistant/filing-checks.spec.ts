@@ -8,6 +8,7 @@ const full: DomainFields = {
   location: 'Shiv Mandir, Malviya Nagar',
   city: 'Jaipur',
   pincode: null,
+  road_type: 'local',
   urgency: 'high',
   name: null,
   phone: '9876543210',
@@ -46,6 +47,18 @@ describe('checkTurn', () => {
     const out = checkTurn({ stage: 'collecting', fields: {} }, turn({ stage: 'confirming' }, { pincode }));
     expect(out).toMatchObject({ stage: 'collecting', fields: { pincode: null } });
     expect(out.reply).toContain('पिन कोड');
+  });
+
+  it('asks once what kind of road it is, then files without it', () => {
+    const asked = checkTurn({ stage: 'collecting', fields: {} }, turn({ stage: 'confirming' }, { road_type: null }));
+    expect(asked).toMatchObject({ stage: 'collecting', fields: { road_type: 'unknown' } });
+    expect(asked.reply).toContain('हाईवे');
+    expect(checkTurn(asked, turn({ stage: 'confirming' }, { road_type: 'unknown' })).stage).toBe('confirming');
+  });
+
+  it('does not ask about the road for other problems', () => {
+    const t = turn({ stage: 'confirming' }, { category: 'garbage', road_type: null });
+    expect(checkTurn({ stage: 'collecting', fields: {} }, t).stage).toBe('confirming');
   });
 
   it('saves a number said with +91 as ten digits', () => {
