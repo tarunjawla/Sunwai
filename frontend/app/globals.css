@@ -45,6 +45,11 @@
   }
 }
 
+/* Small phones: everything is a little tighter, so the question stays clear of the mic. */
+@custom-variant short (@media (max-height: 700px));
+/* Phones held sideways: the mic sits beside the words instead of on top of them. */
+@custom-variant sideways (@media (max-height: 560px) and (min-width: 560px));
+
 /* Light only: people file complaints outdoors, in daylight. */
 :root {
   color-scheme: light;

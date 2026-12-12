@@ -12,6 +12,8 @@ const mukta = Mukta({
 const description = "बोलकर शिकायत दर्ज करें। File a civic complaint by speaking, in Hindi or English.";
 
 export const metadata: Metadata = {
+  // Vercel sets this; chat apps need the preview picture as a full address.
+  metadataBase: new URL(`https://${process.env.VERCEL_PROJECT_PRODUCTION_URL ?? "localhost:3000"}`),
   title: "सुनवाई · Sunwai",
   description,
   openGraph: { title: "सुनवाई · Sunwai", description },

@@ -2,8 +2,10 @@
 
 import { useState, type FormEvent } from "react";
 import Link from "next/link";
-import { ArrowUp, Check, Keyboard, Mic, Pencil, RotateCcw, Share2, Volume2, X } from "lucide-react";
+import { ArrowUp, Check, Keyboard, Mic, Pencil, RotateCcw, Volume2, X } from "lucide-react";
+import { Logo } from "@/components/Logo";
 import { Receipt } from "@/components/Receipt";
+import { ShareReceipt } from "@/components/ShareReceipt";
 import { VoiceBars } from "@/components/VoiceBars";
 import { sayIn, type Say } from "@/lib/language";
 import { useConversation, type Phase } from "@/lib/useConversation";
@@ -28,10 +30,13 @@ export default function TalkPage() {
   const started = Boolean(last || heard || error) || phase !== "idle";
 
   return (
-    <div className={`flex min-h-dvh flex-1 flex-col transition-colors duration-200 ${myTurn ? "bg-turn" : "bg-paper"}`}>
-      <header className="mx-auto flex w-full max-w-4xl items-center gap-1 px-4 pt-3">
-        <h1 className="mr-auto text-2xl font-semibold">
-          सुनवाई <span className="text-base font-medium">Sunwai</span>
+    <div className={`flex min-h-dvh flex-1 flex-col transition-colors duration-200 sideways:grid sideways:grid-cols-[minmax(0,1fr)_17rem] sideways:grid-rows-[auto_1fr] ${myTurn ? "bg-turn" : "bg-paper"}`}>
+      <header className="mx-auto flex w-full max-w-4xl items-center gap-1 px-4 pt-3 short:pt-1 sideways:col-span-2">
+        <h1 className="mr-auto flex items-center gap-2 text-2xl font-semibold">
+          <Logo className="h-7 w-auto shrink-0" />
+          <span>
+            सुनवाई <span className="text-base font-medium">Sunwai</span>
+          </span>
         </h1>
         {talk.canReplay && (
           <IconButton label={say("फिर सुनें", "Hear it again")} onClick={talk.replay}>
@@ -49,22 +54,22 @@ export default function TalkPage() {
       </header>
 
       <main
-        className={`mx-auto flex w-full max-w-4xl flex-1 flex-col gap-4 px-4 pt-4 ${hasDetails ? "md:grid md:grid-cols-[minmax(0,1fr)_22rem] md:items-start md:gap-10 md:pt-12" : ""}`}
+        className={`mx-auto flex w-full max-w-4xl flex-1 flex-col gap-4 px-4 pt-4 short:gap-3 short:pt-2 sideways:pb-4 ${hasDetails ? "md:grid md:grid-cols-[minmax(0,1fr)_22rem] md:items-start md:gap-10 md:pt-12 short:md:pt-4 sideways:flex" : ""}`}
       >
         {hasDetails && (
-          <div className="md:order-last">
+          <div className="md:order-last sideways:order-none">
             <Receipt answer={last} say={say} />
-            {filed && <ShareButton reference={filed.reference} say={say} />}
+            {filed && <ShareReceipt answer={last} say={say} />}
           </div>
         )}
         {started ? (
           <div aria-live="polite" className="my-auto flex flex-col gap-4 md:my-0">
             {/* The question stays on screen while it is being answered. */}
             {reply && phase !== "thinking" && (
-              <p className={`${myTurn && heard ? "text-xl leading-snug" : "text-3xl leading-snug font-medium md:text-4xl md:leading-snug"}`}>{reply}</p>
+              <p className={`${myTurn && heard ? "text-xl leading-snug short:text-lg" : "text-3xl leading-snug font-medium md:text-4xl md:leading-snug short:text-2xl"}`}>{reply}</p>
             )}
             {heard && (phase === "listening" || phase === "thinking" || !reply || talk.canRetry) && (
-              <p className="text-3xl leading-snug font-medium md:text-4xl md:leading-snug">{heard}</p>
+              <p className="text-3xl leading-snug font-medium md:text-4xl md:leading-snug short:text-2xl">{heard}</p>
             )}
           </div>
         ) : (
@@ -72,10 +77,10 @@ export default function TalkPage() {
         )}
       </main>
 
-      <footer className="sticky bottom-0 bg-inherit mx-auto flex w-full max-w-4xl flex-col items-center gap-3 px-4 pt-4 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
+      <footer className="sticky bottom-0 bg-inherit mx-auto flex w-full max-w-4xl flex-col items-center gap-3 px-4 pt-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] short:gap-2 short:pt-2 short:pb-[max(0.5rem,env(safe-area-inset-bottom))] sideways:top-0 sideways:bottom-auto sideways:max-h-dvh sideways:self-start">
         {error && <Problem message={error} retry={talk.canRetry ? talk.retry : undefined} />}
         {confirming && !typing && (
-          <div className="grid w-full max-w-md grid-cols-2 gap-2">
+          <div className="grid w-full max-w-md grid-cols-2 gap-2 sideways:grid-cols-1">
             <button
               onClick={() => talk.sendText(say("हाँ, सही है", "Yes, that's correct"))}
               className="flex min-h-14 items-center justify-center gap-2 rounded-xl bg-ink px-3 text-lg font-medium text-white"
@@ -125,16 +130,16 @@ function onScreen(reply: string, confirming: boolean): string {
 
 function Welcome() {
   return (
-    <div className="my-auto flex flex-col gap-6 py-6 md:items-center md:text-center">
+    <div className="my-auto flex flex-col gap-6 py-6 md:items-center md:text-center short:gap-3 short:py-2">
       <div>
-        <p className="text-4xl leading-tight font-semibold md:text-5xl md:leading-tight">
+        <p className="text-4xl leading-tight font-semibold md:text-5xl md:leading-tight short:text-3xl">
           सड़क, पानी, बिजली की
           <br />
           शिकायत बोलकर दर्ज करें
         </p>
-        <p className="mt-2 text-lg text-muted">Say what&apos;s wrong in your area</p>
+        <p className="mt-2 text-lg text-muted short:mt-1 short:text-base">Say what&apos;s wrong in your area</p>
       </div>
-      <ul className="flex flex-col gap-3 text-lg leading-snug">
+      <ul className="flex flex-col gap-3 text-lg leading-snug short:gap-2 short:text-base">
         {EXAMPLES.map(([hi, en]) => (
           <li key={en}>
             {hi}
@@ -175,14 +180,14 @@ function TalkButton({ phase, level, confirming, started, filed, say, onTap }: Ta
     : !started ? "Tap and speak, in Hindi or English" : "";
 
   return (
-    <div className="flex flex-col items-center gap-2 text-center">
+    <div className="flex flex-col items-center gap-2 text-center short:gap-1">
       {(listening || busy) && <VoiceBars level={level} waiting={busy} />}
       {!busy && (
         <button
           onClick={onTap}
           aria-label={listening ? say("हो गया, भेजें", "Done, send it") : title}
           className={`flex items-center justify-center rounded-full transition-transform duration-100 active:scale-95 ${
-            listening ? "size-16 bg-ink text-turn" : `${started ? "size-20" : "size-28"} bg-turn text-ink`
+            listening ? "size-16 bg-ink text-turn" : `${started ? "size-20 short:size-16" : "size-28 short:size-20"} bg-turn text-ink`
           }`}
         >
           {listening ? <ArrowUp aria-hidden size={28} strokeWidth={2} /> : <Mic aria-hidden size={started ? 32 : 44} strokeWidth={1.75} />}
@@ -235,29 +240,6 @@ function Problem({ message, retry }: { message: string; retry?: () => void }) {
         </button>
       )}
     </div>
-  );
-}
-
-function ShareButton({ reference, say }: { reference: string; say: Say }) {
-  const [copied, setCopied] = useState(false);
-  const text = say(`मेरी शिकायत दर्ज हो गई है। नंबर: ${reference}`, `My complaint is registered. Number: ${reference}`);
-
-  async function share() {
-    try {
-      if (navigator.share) await navigator.share({ text });
-      else {
-        await navigator.clipboard.writeText(text);
-        setCopied(true);
-      }
-    } catch {
-      // Closed the share sheet without choosing anything.
-    }
-  }
-  return (
-    <button onClick={() => void share()} className="mt-2 flex min-h-11 items-center gap-2 px-4 font-medium">
-      <Share2 aria-hidden size={18} strokeWidth={1.75} />
-      {copied ? say("कॉपी हो गया", "Copied") : say("नंबर भेजें या संभालें", "Share or save the number")}
-    </button>
   );
 }
 
