@@ -2,9 +2,10 @@
 
 import { useState, type FormEvent } from "react";
 import Link from "next/link";
-import { ArrowUp, Check, Keyboard, Mic, Pencil, RotateCcw, Share2, Volume2, X } from "lucide-react";
+import { ArrowUp, Check, Keyboard, Mic, Pencil, RotateCcw, Volume2, X } from "lucide-react";
 import { Logo } from "@/components/Logo";
 import { Receipt } from "@/components/Receipt";
+import { ShareReceipt } from "@/components/ShareReceipt";
 import { VoiceBars } from "@/components/VoiceBars";
 import { sayIn, type Say } from "@/lib/language";
 import { useConversation, type Phase } from "@/lib/useConversation";
@@ -58,7 +59,7 @@ export default function TalkPage() {
         {hasDetails && (
           <div className="md:order-last sideways:order-none">
             <Receipt answer={last} say={say} />
-            {filed && <ShareButton reference={filed.reference} say={say} />}
+            {filed && <ShareReceipt answer={last} say={say} />}
           </div>
         )}
         {started ? (
@@ -239,29 +240,6 @@ function Problem({ message, retry }: { message: string; retry?: () => void }) {
         </button>
       )}
     </div>
-  );
-}
-
-function ShareButton({ reference, say }: { reference: string; say: Say }) {
-  const [copied, setCopied] = useState(false);
-  const text = say(`मेरी शिकायत दर्ज हो गई है। नंबर: ${reference}`, `My complaint is registered. Number: ${reference}`);
-
-  async function share() {
-    try {
-      if (navigator.share) await navigator.share({ text });
-      else {
-        await navigator.clipboard.writeText(text);
-        setCopied(true);
-      }
-    } catch {
-      // Closed the share sheet without choosing anything.
-    }
-  }
-  return (
-    <button onClick={() => void share()} className="mt-2 flex min-h-11 items-center gap-2 px-4 font-medium">
-      <Share2 aria-hidden size={18} strokeWidth={1.75} />
-      {copied ? say("कॉपी हो गया", "Copied") : say("नंबर भेजें या संभालें", "Share or save the number")}
-    </button>
   );
 }
 
