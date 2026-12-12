@@ -4,7 +4,7 @@ import type { DomainFields } from './domain.js';
 
 const fields: DomainFields = {
   category: 'roads', description: 'Big pothole', location: 'Shiv Mandir', city: 'Jaipur',
-  pincode: null, urgency: 'high', name: null, phone: '9876543210',
+  pincode: null, road_type: 'highway', urgency: 'high', name: null, phone: '9876543210',
 };
 const yes = { fields, stage: 'confirmed', reply: 'It is registered.', reply_language: 'en-IN' };
 
@@ -32,6 +32,20 @@ describe('AssistantService', () => {
     const t = setup();
     expect((await t.say('yes')).ticket?.reference).toBe('SUN-222222');
     expect(t.tickets.create).toHaveBeenCalledOnce();
+  });
+
+  it('names the department, but only once the complaint is complete', async () => {
+    const t = setup();
+    expect(await t.say('yes')).toMatchObject({ department: { key: 'nhai' }, reply: expect.stringContaining('usually handled by NHAI') });
+
+    t.llm.runTurn.mockResolvedValue({ ...yes, stage: 'collecting' });
+    expect((await t.say('one more')).department).toBeNull();
+  });
+
+  it('says nothing about a department it is not sure of', async () => {
+    const t = setup();
+    t.llm.runTurn.mockResolvedValue({ ...yes, fields: { ...fields, road_type: 'unknown' } });
+    expect(await t.say('yes')).toMatchObject({ department: { key: 'undecided' }, reply: expect.not.stringContaining('handled by') });
   });
 
   it('recovers when the AI fails once', async () => {

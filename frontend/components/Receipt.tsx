@@ -1,11 +1,11 @@
-import { MapPin, Phone, TriangleAlert, type LucideIcon } from "lucide-react";
+import { Landmark, MapPin, Phone, TriangleAlert, type LucideIcon } from "lucide-react";
 import type { Answer } from "@/lib/api";
 import { categoryOf } from "@/lib/categories";
 import type { Say } from "@/lib/language";
 
 /** The complaint as a paper receipt: it fills in as the person talks, and is stamped when filed. */
 export function Receipt({ answer, say }: { answer: Answer; say: Say }) {
-  const { fields: f, ticket } = answer;
+  const { fields: f, ticket, department } = answer;
   const category = categoryOf(f.category);
   const place = [f.city, f.pincode].filter(Boolean).join(" ");
 
@@ -33,6 +33,11 @@ export function Receipt({ answer, say }: { answer: Answer; say: Say }) {
         <Row icon={Phone} label={say("मोबाइल नंबर", "Mobile number")}>
           {f.phone && <span className="tabular-nums">{f.phone.replace(/^(\d{5})(\d{5})$/, "$1 $2")}</span>}
         </Row>
+        {department && department.key !== "undecided" && (
+          <Row icon={Landmark} label={say("विभाग", "Department")}>
+            {say(department.hi, department.en)}
+          </Row>
+        )}
         {f.urgency === "high" && (
           <p className="flex items-center gap-3 pt-2 font-medium text-danger">
             <TriangleAlert aria-hidden size={20} strokeWidth={1.75} className="shrink-0" />

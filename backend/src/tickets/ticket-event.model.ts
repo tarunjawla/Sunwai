@@ -13,11 +13,11 @@ export class TicketEvent extends Model {
   @Column(DataType.UUID)
   declare ticketId: string;
 
-  /** status: an official changed it. message: we tried to tell the citizen. */
+  /** status, department: an official changed it. message: we tried to tell the citizen. */
   @Column(DataType.STRING)
-  declare kind: 'status' | 'message';
+  declare kind: 'status' | 'message' | 'department';
 
-  /** The status set, or the one the message was about. */
+  /** The status set, or the one it had when the message or department change happened. */
   @Column(DataType.STRING)
   declare status: TicketStatus;
 
@@ -28,6 +28,7 @@ export class TicketEvent extends Model {
   @Column(DataType.BOOLEAN)
   declare ok: boolean | null;
 
+  /** Why a message failed, or the name of the new department. */
   @Column(DataType.TEXT)
   declare detail: string | null;
 }
