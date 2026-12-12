@@ -14,11 +14,14 @@ export interface Answer {
   ticket: { id: string; reference: string } | null;
 }
 
-export interface TurnResponse extends Answer {
-  reply: string;
+export interface Speech {
   /** Base64 audio clips, one per sentence, to play in order. */
   audio: string[];
   audioMimeType: string;
+}
+
+export interface TurnResponse extends Answer, Speech {
+  reply: string;
   timings: { llmMs: number; ttsMs: number };
 }
 

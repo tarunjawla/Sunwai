@@ -63,8 +63,10 @@ One conversation turn:
 - **Claude Sonnet 5.5 with thinking off.** In side-by-side tests it was as accurate as
   Opus and about a second faster. A smaller model misheard phone numbers, which is the
   one mistake this app can't make.
-- **Tap-to-talk instead of auto-detecting silence.** It's predictable in noisy streets and
-  for people who pause mid-sentence.
+- **One tap, then it's a conversation.** The mic opens by itself after each question and
+  sends when the person pauses, judged against the room's own background noise.
+- **Yellow means it's your turn.** The whole screen turns yellow while the app listens, so
+  it works at a glance, in noise, and for people who can't read.
 - **Replies are synthesized sentence by sentence in parallel**, so the voice starts in
   about a second instead of waiting for the whole reply.
 
@@ -80,6 +82,8 @@ One conversation turn:
 | `backend/src/tickets/` | Complaints API and status-change notifications |
 | `backend/src/notify/notify.service.ts` | SMS (Fast2SMS) with WhatsApp fallback |
 | `frontend/app/page.tsx` | Talk screen |
+| `frontend/lib/useConversation.ts` | The conversation loop: listen, send, speak, retry |
+| `frontend/lib/useLiveTranscription.ts` | Live transcription, with the recording as a backup |
 | `frontend/app/dashboard/page.tsx` | Officials' dashboard |
 | `frontend/public/pcm-worklet.js` | Converts mic audio to 16 kHz PCM in the browser |
 | `eval/` | Speech-to-text accuracy tests on public Hindi/Hinglish datasets |

@@ -28,6 +28,8 @@ export type MicState = "idle" | "connecting" | "listening" | "finishing";
 const SILENCE_MS = 1500;
 const NO_SPEECH_MS = 8000;
 const MAX_TURN_MS = 20000;
+// How often the voice bars move. The mic reports hundreds of levels a second.
+const LEVEL_EVERY_MS = 60;
 const SOCKET_OPEN_MS = 5000;
 const FINAL_TEXT_MS = 4000;
 
@@ -47,6 +49,8 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
   const ctxRef = useRef<AudioContext | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const micName = useRef("");
+  /** How the last turn went; see judgeTurn. */
+  const verdictRef = useRef<ReturnType<typeof judgeTurn>>("ok");
   const sendingRef = useRef(false);
   const recording = useRef<ArrayBuffer[]>([]);
   // The socket carrying this turn, or null while (or if) there is none.
@@ -66,6 +70,15 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
   // open. (Partial transcripts aren't used: the speech service sometimes
   // "hears" words in silence, which kept turns open.)
   const vad = useRef({ startedAt: 0, lastVoiceAt: 0, heard: false, noise: 0, loudRun: 0, fired: true, peak: 0, voiceMs: 0 });
+  const shown = useRef({ at: 0, loudest: 0 });
+  const showLevel = (level: number) => {
+    const s = shown.current;
+    s.loudest = Math.max(s.loudest, level);
+    const now = performance.now();
+    if (now - s.at < LEVEL_EVERY_MS) return;
+    setLevel(s.loudest);
+    shown.current = { at: now, loudest: 0 };
+  };
   const resetVad = () => {
     const now = performance.now();
     vad.current = { startedAt: now, lastVoiceAt: now, heard: false, noise: 0, loudRun: 0, fired: false, peak: 0, voiceMs: 0 };
@@ -168,7 +181,7 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
         recording.current.push(ev.data);
         if (live.current?.readyState === WebSocket.OPEN) live.current.send(ev.data);
       } else if (typeof ev.data?.level === "number") {
-        setLevel(ev.data.level);
+        showLevel(ev.data.level);
         checkSilence(ev.data.level);
       }
     };
@@ -189,6 +202,7 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
   /** Returns the text if someone really spoke; otherwise explains and returns "". */
   const checkHeard = useCallback((text: string) => {
     const verdict = judgeTurn(vad.current, text);
+    verdictRef.current = verdict;
     if (verdict === "ok") return text;
     setPartial("");
     setError(
@@ -236,7 +250,7 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
       releaseMic();
       setError(
         (err as Error).name === "NotAllowedError"
-          ? "माइक की अनुमति दें, या नीचे लिखें। · Allow the microphone, or type below"
+          ? "माइक की अनुमति दें, या लिखकर बताएँ। · Allow the microphone, or type instead"
           : err instanceof Error ? err.message : "Microphone unavailable",
       );
       setState("idle");
@@ -314,5 +328,7 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
     [releaseMic],
   );
 
-  return { state, partial, level, error, unsent, start, stop, resend: sendRecording, cancel };
+  const heardNobody = useCallback(() => verdictRef.current === "no-speech", []);
+
+  return { heardNobody, state, partial, level, error, unsent, start, stop, resend: sendRecording, cancel };
 }

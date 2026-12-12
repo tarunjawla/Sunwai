@@ -1,14 +1,15 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, ApiError, type Answer } from "./api";
+import { api, ApiError, type Answer, type Speech } from "./api";
 import { useLiveTranscription } from "./useLiveTranscription";
 import { usePlayer } from "./usePlayer";
 
-export interface Bubble {
-  role: "user" | "assistant";
-  text: string;
-}
+/**
+ * listening: it's the person's turn. thinking: working out what they said.
+ * speaking: the reply is playing. opening: the mic is being turned on.
+ */
+export type Phase = "idle" | "opening" | "listening" | "thinking" | "speaking";
 
 /** What the user said, with an id so the server can tell a repeat from a new turn. */
 interface Turn {
@@ -30,15 +31,19 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  * from the step that failed, and runs by itself when the internet comes back.
  */
 export function useConversation() {
-  const mic = useLiveTranscription("hi-IN", { onSilence: () => void actions.current.finish() });
+  const mic = useLiveTranscription("hi-IN", { onSilence: () => void actions.current.finish(true) });
   const player = usePlayer();
-  const [bubbles, setBubbles] = useState<Bubble[]>([]);
+  // The latest exchange. Everything understood so far is on the receipt.
+  const [heard, setHeard] = useState("");
+  const [reply, setReply] = useState("");
+  const [speech, setSpeech] = useState<Speech | null>(null);
   const [last, setLast] = useState<Answer | null>(null);
   const [thinking, setThinking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const conversationId = useRef<string | undefined>(undefined);
   const unanswered = useRef<Turn | null>(null);
   const [failed, setFailed] = useState(false);
+  const silentTurns = useRef(0);
   const visit = useRef(0); // goes up with every "New complaint"
 
   // Short "one second…" clips played while the AI thinks, so there's no dead air.
@@ -59,6 +64,12 @@ export function useConversation() {
     else sessionStorage.removeItem(saved.unanswered);
   }
 
+  /** Plays clips. Once a question has been spoken, the mic turns on by itself. */
+  function speak(answer: Pick<Answer, "stage"> & Speech, clips: string[]) {
+    const expectsAnswer = answer.stage === "collecting" || answer.stage === "confirming";
+    player.play(clips, answer.audioMimeType, expectsAnswer ? () => void actions.current.listen() : undefined);
+  }
+
   async function ask(turn: Turn) {
     setUnanswered(turn);
     playFiller();
@@ -71,11 +82,11 @@ export function useConversation() {
       setUnanswered(null);
       conversationId.current = res.conversationId;
       sessionStorage.setItem(saved.conversation, res.conversationId);
-      setLast(res);
-      setBubbles((b) => [...b, { role: "assistant", text: res.reply }]);
-      // Once a question has been spoken, the mic turns on by itself.
-      const expectsAnswer = res.stage === "collecting" || res.stage === "confirming";
-      player.play(res.audio, res.audioMimeType, expectsAnswer ? () => void actions.current.listen() : undefined);
+      // A "thank you" after filing must not take the number off the receipt.
+      setLast((before) => ({ ...res, ticket: res.ticket ?? (res.stage === "confirmed" ? (before?.ticket ?? null) : null) }));
+      setReply(res.reply);
+      setSpeech(res);
+      speak(res, res.audio);
     } catch (err) {
       if (unanswered.current !== turn) return;
       // Sending a refused turn again can't help; a dropped connection can.
@@ -91,17 +102,25 @@ export function useConversation() {
   async function send(text: string) {
     const clean = text.trim();
     if (!clean) return;
-    setBubbles((b) => [...b, { role: "user", text: clean }]);
+    silentTurns.current = 0;
+    setHeard(clean);
     // Something said earlier that got no answer goes along with it.
     const earlier = unanswered.current?.text;
     await ask({ text: earlier ? `${earlier} ${clean}` : clean, turnId: newId() });
   }
 
-  /** Stop listening and send what was heard: on a tap, or after a pause. */
-  async function finish() {
+  /** Stop listening and send what was heard: on a tap, or by itself after a pause. */
+  async function finish(byItself = false) {
     const during = visit.current;
     const text = await mic.stop();
-    if (during === visit.current) await send(text);
+    if (during !== visit.current) return;
+    if (text) return send(text);
+    // Nobody answered: ask the question once more, then leave it to them. The
+    // last clip is the question itself, so a long read-back isn't repeated.
+    if (byItself && mic.heardNobody() && last && speech?.audio.length && silentTurns.current++ === 0) {
+      mic.cancel(); // clears the "didn't hear anything" message
+      speak({ ...last, ...speech }, speech.audio.slice(-1));
+    }
   }
 
   /** Carries on from the step that failed, with what the user already said. */
@@ -118,7 +137,10 @@ export function useConversation() {
     conversationId.current = undefined;
     setUnanswered(null);
     sessionStorage.removeItem(saved.conversation);
-    setBubbles([]);
+    silentTurns.current = 0;
+    setHeard("");
+    setReply("");
+    setSpeech(null);
     setLast(null);
     setFailed(false);
     setError(null);
@@ -147,7 +169,8 @@ export function useConversation() {
         if (conversationId.current || unanswered.current) return; // already talking
         conversationId.current = id;
         setLast(before);
-        setBubbles(before.turns);
+        setHeard(before.turns.findLast((t) => t.role === "user")?.text ?? "");
+        setReply(before.turns.findLast((t) => t.role === "assistant")?.text ?? "");
       } catch (err) {
         if (err instanceof ApiError && err.status === 404) {
           sessionStorage.removeItem(saved.conversation);
@@ -158,7 +181,7 @@ export function useConversation() {
     }
     if (turn && !unanswered.current) {
       unanswered.current = JSON.parse(turn) as Turn;
-      setBubbles((b) => [...b, { role: "user", text: unanswered.current!.text }]);
+      setHeard(unanswered.current.text);
       await actions.current.retry();
     }
   }, []);
@@ -177,25 +200,45 @@ export function useConversation() {
     }
   }
 
+  const phase: Phase =
+    thinking || mic.state === "finishing" ? "thinking"
+    : mic.state === "listening" ? "listening"
+    : mic.state === "connecting" ? "opening"
+    : player.playing ? "speaking"
+    : "idle";
+
   return {
-    bubbles,
+    phase,
     last,
-    thinking,
-    mic,
-    speaking: player.playing && !thinking,
+    reply,
+    /** What the person is saying, or said last. */
+    heard: phase === "listening" || mic.state === "finishing" ? mic.partial : heard,
+    level: mic.level,
     error: error ?? mic.error,
-    canRetry: !thinking && mic.state === "idle" && (failed || mic.unsent),
+    canRetry: phase === "idle" && (failed || mic.unsent),
     onMicTap,
     retry: () => {
       player.unlock();
       void retry();
     },
-    sendTyped: (text: string) => {
+    /** Typed words, or a button that stands for them. */
+    sendText: (text: string) => {
       player.unlock();
-      mic.cancel(); // typing replaces whatever the mic was hearing
+      mic.cancel(); // replaces whatever the mic was hearing
       void send(text);
     },
+    canReplay: Boolean(speech?.audio.length) && (phase === "idle" || phase === "listening"),
+    replay: () => {
+      player.unlock();
+      mic.cancel();
+      if (last && speech) speak({ ...last, ...speech }, speech.audio);
+    },
     reset,
+    startAgain: () => {
+      player.unlock();
+      reset();
+      void mic.start();
+    },
   };
 }
 

@@ -2,14 +2,32 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
-import { api, ApiError, savePasscode, type Ticket, type TicketStatus } from "@/lib/api";
+import { ChevronDown, MapPin, Phone, Search, Users } from "lucide-react";
+import { api, ApiError, savePasscode, type Ticket, type TicketEvent, type TicketStatus } from "@/lib/api";
+import { categoryOf } from "@/lib/categories";
 
-const STATUSES: TicketStatus[] = ["open", "in_progress", "resolved", "rejected"];
+const STATUS: Record<TicketStatus, string> = {
+  open: "Open",
+  in_progress: "In progress",
+  resolved: "Fixed",
+  rejected: "Closed",
+};
+const STATUSES = Object.keys(STATUS) as TicketStatus[];
+const WEEK_MS = 7 * 24 * 60 * 60_000;
+
+const isWaiting = (t: Ticket) => t.status === "open" || t.status === "in_progress";
+const isDangerous = (t: Ticket) => t.fields.urgency === "high" && isWaiting(t);
+const fixedThisWeek = (t: Ticket, now: number) =>
+  t.status === "resolved" &&
+  now - new Date(t.events.findLast((e) => e.status === "resolved" && e.kind === "status")?.createdAt ?? t.createdAt).getTime() < WEEK_MS;
+
+type View = "danger" | "open" | "in_progress" | "fixed" | "all";
 
 export default function DashboardPage() {
   const [tickets, setTickets] = useState<Ticket[] | null>(null);
+  const [updatedAt, setUpdatedAt] = useState(0);
+  const [stale, setStale] = useState(false);
   const [locked, setLocked] = useState(false);
-  const [notify, setNotify] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
   const showError = useCallback((err: unknown) => {
@@ -20,7 +38,16 @@ export default function DashboardPage() {
     }
   }, []);
 
-  const load = useCallback(() => api.tickets().then(setTickets).catch(showError), [showError]);
+  const load = useCallback(async () => {
+    try {
+      setTickets(await api.tickets());
+      setUpdatedAt(Date.now());
+      setStale(false);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) showError(err);
+      else setStale(true); // keep showing the last list while it can't be refreshed
+    }
+  }, [showError]);
 
   // Poll so new voice complaints show up without a refresh.
   useEffect(() => {
@@ -33,137 +60,350 @@ export default function DashboardPage() {
     };
   }, [load, locked]);
 
-  function signIn(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    savePasscode(String(new FormData(e.currentTarget).get("passcode")).trim());
-    setMessage(null);
-    setLocked(false);
-  }
-
-  async function changeStatus(t: Ticket, status: TicketStatus) {
-    try {
-      const { notification: n } = await api.updateStatus(t.id, status, notify);
-      setMessage(
-        n ? `${t.reference}: ${n.channel} ${n.ok ? "sent" : "failed"}${n.ok ? "" : ` (${n.detail})`}` : `${t.reference} → ${status}`,
-      );
-      void load();
-    } catch (err) {
-      showError(err);
-    }
-  }
-
-  async function resend(t: Ticket) {
-    try {
-      const { notification: n } = await api.resendMessage(t.id);
-      setMessage(`${t.reference}: message ${n?.ok ? "sent" : `failed (${n?.detail ?? "no phone number"})`}`);
-      void load();
-    } catch (err) {
-      showError(err);
-    }
-  }
-
   if (!tickets) {
     return (
-      <main className="mx-auto w-full max-w-sm px-4 py-16">
-        <h1 className="mb-4 text-2xl font-bold">Complaints dashboard</h1>
-        {message && <p role="alert" className="mb-4 text-sm">{message}</p>}
-        {locked ? (
-          <form onSubmit={signIn} className="flex gap-2">
-            <input
-              name="passcode"
-              type="password"
-              required
-              autoFocus
-              aria-label="Passcode"
-              placeholder="Passcode"
-              className="min-w-0 flex-1 rounded border border-neutral-300 bg-transparent px-3 py-2 dark:border-neutral-700"
-            />
-            <button className="rounded bg-indigo-600 px-4 py-2 text-white">Open</button>
-          </form>
-        ) : (
-          !message && <p className="text-sm text-neutral-500">Loading…</p>
-        )}
-        <Link href="/" className="mt-6 inline-block text-sm text-indigo-600 underline">
-          ← Voice app
-        </Link>
-      </main>
+      <SignIn
+        locked={locked}
+        message={message ?? (stale ? "Can't reach the server. Trying again" : null)}
+        onPasscode={(passcode) => {
+          savePasscode(passcode);
+          setMessage(null);
+          setLocked(false);
+        }}
+      />
     );
   }
+  return (
+    <Complaints tickets={tickets} updatedAt={updatedAt} stale={stale} message={message} setMessage={setMessage} showError={showError} reload={load} />
+  );
+}
+
+function SignIn({ locked, message, onPasscode }: { locked: boolean; message: string | null; onPasscode: (passcode: string) => void }) {
+  function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    onPasscode(String(new FormData(e.currentTarget).get("passcode")).trim());
+  }
+  return (
+    <main lang="en" className="mx-auto flex w-full max-w-sm flex-col gap-4 px-4 py-20">
+      <h1 className="text-3xl font-semibold">Complaints</h1>
+      {message && <p role="alert">{message}</p>}
+      {locked ? (
+        <form onSubmit={submit} className="flex gap-2">
+          <input
+            name="passcode"
+            type="password"
+            required
+            autoFocus
+            aria-label="Passcode"
+            placeholder="Passcode"
+            className="min-h-12 min-w-0 flex-1 rounded-lg border border-ink bg-receipt px-3 placeholder:text-muted"
+          />
+          <button className="min-h-12 rounded-lg bg-ink px-5 font-medium text-white">Open</button>
+        </form>
+      ) : (
+        !message && <p className="text-muted">Loading complaints</p>
+      )}
+      <Link href="/" className="mt-4 text-sm text-muted underline underline-offset-4">
+        File a complaint by voice
+      </Link>
+    </main>
+  );
+}
+
+interface ComplaintsProps {
+  tickets: Ticket[];
+  updatedAt: number;
+  stale: boolean;
+  message: string | null;
+  setMessage: (message: string | null) => void;
+  showError: (err: unknown) => void;
+  reload: () => Promise<void>;
+}
+
+function Complaints({ tickets, updatedAt: now, stale, message, setMessage, showError, reload }: ComplaintsProps) {
+  const [view, setView] = useState<View>("all");
+  const [city, setCity] = useState("");
+  const [query, setQuery] = useState("");
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [notify, setNotify] = useState(false);
+  const [saving, setSaving] = useState<string | null>(null);
+
+  const inView: Record<View, (t: Ticket) => boolean> = {
+    danger: isDangerous,
+    open: (t) => t.status === "open",
+    in_progress: (t) => t.status === "in_progress",
+    fixed: (t) => fixedThisWeek(t, now),
+    all: () => true,
+  };
+  const cities = [...new Set(tickets.map((t) => t.fields.city).filter((c): c is string => Boolean(c)))].sort();
+  const inCity = tickets.filter((t) => !city || t.fields.city === city);
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const shown = inCity.filter((t) => {
+    const text = [t.reference, t.phone, ...Object.values(t.fields), categoryOf(t.fields.category).hi].join(" ").toLowerCase();
+    return inView[view](t) && words.every((w) => text.includes(w));
+  });
+
+  /** One change at a time per complaint, and the result is always said. */
+  async function act(t: Ticket, work: () => Promise<string>) {
+    setSaving(t.id);
+    setMessage(null);
+    try {
+      setMessage(`${t.reference}: ${await work()}`);
+      await reload();
+    } catch (err) {
+      showError(err);
+    } finally {
+      setSaving(null);
+    }
+  }
+  const changeStatus = (t: Ticket, status: TicketStatus) =>
+    act(t, async () => {
+      const { notification: n } = await api.updateStatus(t.id, status, notify);
+      return `now ${STATUS[status].toLowerCase()}${n ? (n.ok ? ", citizen told by message" : ", but the message wasn't sent") : ""}`;
+    });
+  const resend = (t: Ticket) =>
+    act(t, async () => ((await api.resendMessage(t.id)).notification?.ok ? "message sent" : "the message still wasn't sent"));
+
+  const counts: [View, string][] = [
+    ["danger", "Dangerous, waiting"],
+    ["open", "Open"],
+    ["in_progress", "In progress"],
+    ["fixed", "Fixed this week"],
+    ["all", "All"],
+  ];
 
   return (
-    <main className="mx-auto w-full max-w-5xl px-4 py-6">
-      <header className="mb-4 flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-2xl font-bold">Complaints dashboard</h1>
-        <Link href="/" className="text-sm text-indigo-600 underline">
-          ← Voice app
+    <main lang="en" className="mx-auto flex w-full max-w-5xl flex-col gap-5 px-4 py-5 md:px-6 md:py-8">
+      <header className="flex items-center justify-between gap-4">
+        <h1 className="text-3xl font-semibold">Complaints</h1>
+        <Link href="/" className="flex min-h-11 items-center text-sm text-muted underline underline-offset-4">
+          Voice app
         </Link>
       </header>
 
-      <label className="mb-4 flex items-center gap-2 text-sm">
-        <input type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} />
-        Send SMS to the citizen when status changes (about ₹7 per SMS)
-      </label>
-      {message && <p className="mb-4 rounded bg-neutral-100 p-2 text-sm dark:bg-neutral-800">{message}</p>}
-
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[640px] text-left text-sm">
-          <thead className="border-b border-neutral-300 text-neutral-500 dark:border-neutral-700">
-            <tr>
-              <th className="py-2 pr-3">Ref</th>
-              <th className="pr-3">Category</th>
-              <th className="pr-3">Details</th>
-              <th className="pr-3">Location</th>
-              <th className="pr-3">Urgency</th>
-              <th className="pr-3">Phone</th>
-              <th>Status</th>
-            </tr>
-          </thead>
-          <tbody>
-            {tickets.map((t) => (
-              <tr key={t.id} className="border-b border-neutral-100 align-top dark:border-neutral-800">
-                <td className="py-2 pr-3 font-mono">{t.reference}</td>
-                <td className="pr-3">{t.fields.category}</td>
-                <td className="pr-3">{t.fields.description}</td>
-                <td className="pr-3">
-                  {[t.fields.location, t.fields.city, t.fields.pincode].filter(Boolean).join(", ")}
-                </td>
-                <td className={`pr-3 ${t.fields.urgency === "high" ? "font-semibold text-red-600" : ""}`}>
-                  {t.fields.urgency}
-                </td>
-                <td className="pr-3 font-mono">{t.phone}</td>
-                <td>
-                  <select
-                    value={t.status}
-                    onChange={(e) => void changeStatus(t, e.target.value as TicketStatus)}
-                    className="rounded border border-neutral-300 bg-transparent px-1 py-0.5 dark:border-neutral-700"
-                  >
-                    {STATUSES.map((s) => (
-                      <option key={s} value={s}>
-                        {s.replace("_", " ")}
-                      </option>
-                    ))}
-                  </select>
-                  {t.events.findLast((e) => e.kind === "message")?.ok === false && (
-                    <p className="mt-1 text-red-600">
-                      Message not sent{" "}
-                      <button onClick={() => void resend(t)} className="underline">
-                        Send again
-                      </button>
-                    </p>
-                  )}
-                </td>
-              </tr>
-            ))}
-            {tickets.length === 0 && (
-              <tr>
-                <td colSpan={7} className="py-8 text-center text-neutral-500">
-                  No complaints yet.
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
+      <div role="group" aria-label="Filter by status" className="grid grid-cols-2 gap-x-2 gap-y-1 sm:grid-cols-5">
+        {counts.map(([key, label]) => {
+          const count = inCity.filter(inView[key]).length;
+          return (
+            <button
+              key={key}
+              aria-pressed={view === key}
+              onClick={() => setView(key)}
+              className={`rounded-lg px-3 py-2 text-left hover:bg-ink/5 ${view === key ? "bg-receipt ring-1 ring-ink" : ""} ${key === "all" ? "max-sm:hidden" : ""}`}
+            >
+              <span className={`block text-3xl leading-tight font-semibold tabular-nums ${key === "danger" && count ? "text-danger" : ""}`}>{count}</span>
+              <span className="text-sm text-muted">{label}</span>
+            </button>
+          );
+        })}
       </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="relative min-w-48 flex-1">
+          <span className="sr-only">Search complaints</span>
+          <Search aria-hidden size={18} strokeWidth={1.75} className="absolute top-1/2 left-3 -translate-y-1/2 text-muted" />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search"
+            className="min-h-11 w-full rounded-lg border border-line bg-receipt pr-3 pl-10 placeholder:text-muted"
+          />
+        </label>
+        <label className="relative">
+          <span className="sr-only">City</span>
+          <select value={city} onChange={(e) => setCity(e.target.value)} className="min-h-11 appearance-none rounded-lg border border-line bg-receipt pr-9 pl-3">
+            <option value="">All cities</option>
+            {cities.map((c) => (
+              <option key={c}>{c}</option>
+            ))}
+          </select>
+          <ChevronDown aria-hidden size={18} strokeWidth={1.75} className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-muted" />
+        </label>
+        {view !== "all" && (
+          <button onClick={() => setView("all")} className="min-h-11 px-2 text-sm underline underline-offset-4 sm:hidden">
+            Show all
+          </button>
+        )}
+      </div>
+
+      <div role="status" className="empty:hidden">
+        {stale && (
+          <p className="font-medium text-danger">
+            Can&apos;t reach the server. Showing complaints from {new Date(now).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}
+          </p>
+        )}
+        {message && <p className="font-medium">{message}</p>}
+      </div>
+
+      <ul className="flex flex-col gap-1.5">
+        {shown.map((t) => (
+          <Complaint
+            key={t.id}
+            ticket={t}
+            now={now}
+            open={openId === t.id}
+            saving={saving === t.id}
+            notify={notify}
+            onToggle={() => setOpenId(openId === t.id ? null : t.id)}
+            onNotify={setNotify}
+            onStatus={(status) => void changeStatus(t, status)}
+            onResend={() => void resend(t)}
+          />
+        ))}
+      </ul>
+      {shown.length === 0 && (
+        <p className="py-12 text-center text-muted">
+          {tickets.length === 0 ? "New complaints appear here as people file them" : "No complaints match. Try another filter or search"}
+        </p>
+      )}
     </main>
   );
+}
+
+interface ComplaintProps {
+  ticket: Ticket;
+  now: number;
+  open: boolean;
+  saving: boolean;
+  notify: boolean;
+  onToggle: () => void;
+  onNotify: (notify: boolean) => void;
+  onStatus: (status: TicketStatus) => void;
+  onResend: () => void;
+}
+
+function Complaint({ ticket: t, now, open, saving, notify, onToggle, onNotify, onStatus, onResend }: ComplaintProps) {
+  const category = categoryOf(t.fields.category);
+  const danger = isDangerous(t);
+  const place = [t.fields.location, t.fields.city].filter(Boolean).join(", ");
+  const messageFailed = t.events.findLast((e) => e.kind === "message")?.ok === false;
+
+  return (
+    <li className={`border-l-4 bg-receipt ${danger ? "border-danger" : "border-line"}`}>
+      <button onClick={onToggle} aria-expanded={open} className="grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-3 px-4 py-3 text-left">
+        <category.icon aria-label={category.en} size={20} strokeWidth={1.75} className="mt-0.5" />
+        <span>
+          <span className={`block leading-snug font-medium ${open ? "" : "line-clamp-2"}`}>{t.fields.description}</span>
+          <span className="block text-sm text-muted">{place}</span>
+        </span>
+        <span className="flex items-start gap-2 text-sm whitespace-nowrap">
+          <span className="text-right">
+            <span className={`block font-medium ${t.status === "resolved" ? "text-done" : ""}`}>{STATUS[t.status]}</span>
+            <span className={danger ? "text-danger" : "text-muted"}>{age(t.createdAt, now)}</span>
+          </span>
+          <ChevronDown aria-hidden size={18} strokeWidth={1.75} className={`mt-0.5 text-muted transition-transform duration-150 ${open ? "rotate-180" : ""}`} />
+        </span>
+      </button>
+
+      {messageFailed && (
+        <p className="flex flex-wrap items-center gap-x-3 px-4 pb-2 pl-12 text-sm text-danger">
+          The citizen wasn&apos;t told: the last message failed
+          <button onClick={onResend} disabled={saving} className="min-h-9 font-medium underline underline-offset-4 disabled:opacity-60">
+            Send again
+          </button>
+        </p>
+      )}
+
+      {open && (
+        <div className="flex flex-col gap-4 border-t border-dashed border-line px-4 py-4 md:pl-12">
+          <dl className="flex flex-wrap gap-x-8 gap-y-2">
+            <Detail label="Number">
+              <span className="tabular-nums">{t.reference}</span>
+            </Detail>
+            <Detail label="Place" icon={MapPin}>
+              <a
+                href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent([place, t.fields.pincode].filter(Boolean).join(" "))}`}
+                target="_blank"
+                rel="noreferrer"
+                className="underline underline-offset-4"
+              >
+                {[place, t.fields.pincode].filter(Boolean).join(" ")}
+              </a>
+            </Detail>
+            {t.phone && (
+              <Detail label="Mobile number" icon={Phone}>
+                <a href={`tel:+91${t.phone}`} className="tabular-nums underline underline-offset-4">
+                  {t.phone.replace(/^(\d{5})(\d{5})$/, "$1 $2")}
+                </a>
+              </Detail>
+            )}
+            {t.fields.name && (
+              <Detail label="Name" icon={Users}>
+                {t.fields.name}
+              </Detail>
+            )}
+          </dl>
+
+          <div className="flex flex-col gap-2">
+            <div role="group" aria-label="Change status" className="flex flex-wrap gap-2">
+              {STATUSES.map((s) => (
+                <button
+                  key={s}
+                  aria-pressed={t.status === s}
+                  disabled={saving}
+                  onClick={() => t.status !== s && onStatus(s)}
+                  className={`min-h-11 rounded-lg border border-ink px-4 font-medium disabled:opacity-60 ${t.status === s ? "bg-ink text-white" : "hover:bg-ink/5"}`}
+                >
+                  {STATUS[s]}
+                </button>
+              ))}
+            </div>
+            <label className="flex min-h-11 items-center gap-2 text-sm">
+              <input type="checkbox" checked={notify} onChange={(e) => onNotify(e.target.checked)} className="size-5 accent-ink" />
+              Tell the citizen by SMS when I change the status (about ₹7 each)
+            </label>
+          </div>
+
+          <ol className="flex flex-col gap-1 text-sm">
+            <HistoryLine at={t.createdAt}>Filed by voice</HistoryLine>
+            {t.events.map((e) => (
+              <HistoryLine key={e.id} at={e.createdAt}>
+                {describe(e)}
+              </HistoryLine>
+            ))}
+          </ol>
+        </div>
+      )}
+    </li>
+  );
+}
+
+function Detail({ label, icon: Icon, children }: { label: string; icon?: typeof Phone; children: React.ReactNode }) {
+  return (
+    <div>
+      <dt className="text-sm text-muted">{label}</dt>
+      <dd className="flex items-center gap-2">
+        {Icon && <Icon aria-hidden size={16} strokeWidth={1.75} className="shrink-0 text-muted" />}
+        {children}
+      </dd>
+    </div>
+  );
+}
+
+function HistoryLine({ at, children }: { at: string; children: React.ReactNode }) {
+  return (
+    <li className="flex gap-3">
+      <time dateTime={at} className="w-32 shrink-0 text-muted tabular-nums">
+        {new Date(at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}
+      </time>
+      {children}
+    </li>
+  );
+}
+
+function describe(e: TicketEvent): string {
+  if (e.kind === "status") return `Marked ${STATUS[e.status].toLowerCase()}`;
+  const channel = e.channel === "whatsapp" ? "WhatsApp message" : "SMS";
+  return e.ok ? `${channel} sent: ${STATUS[e.status].toLowerCase()}` : `Message not sent${e.detail ? `: ${e.detail.replaceAll('"', "")}` : ""}`;
+}
+
+function age(from: string, now: number): string {
+  const minutes = Math.max(0, Math.floor((now - new Date(from).getTime()) / 60_000));
+  if (minutes < 1) return "Just now";
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return hours === 1 ? "1 hour" : `${hours} hours`;
+  const days = Math.floor(hours / 24);
+  return days === 1 ? "1 day" : `${days} days`;
 }
