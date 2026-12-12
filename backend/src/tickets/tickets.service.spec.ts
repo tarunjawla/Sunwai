@@ -2,7 +2,7 @@ import { UniqueConstraintError } from 'sequelize';
 import { TicketsService } from './tickets.service.js';
 
 function setup() {
-  const ticket = { id: 't1', reference: 'SUN-111111', status: 'open', phone: '9876543210', language: 'en-IN', update: vi.fn() };
+  const ticket = { id: 't1', reference: 'SUN-111111', status: 'open', phone: '9876543210', language: 'en-IN', fields: { category: 'roads', road_type: 'main', city: 'Jaipur' }, update: vi.fn() };
   ticket.update.mockImplementation(async (changes: object) => Object.assign(ticket, changes));
   const tickets = {
     create: vi.fn(async (row: object) => row),
@@ -42,6 +42,21 @@ describe('TicketsService', () => {
     const t = setup();
     await t.service.updateStatus('t1', 'open', true);
     expect(t.notify.send).not.toHaveBeenCalled();
+  });
+
+  it('files with the department that handles it', async () => {
+    const t = setup();
+    await t.service.create({ category: 'roads', road_type: 'highway' } as never, 'en-IN', 'c1');
+    expect(t.tickets.create.mock.calls[0][0]).toMatchObject({ fields: { department: 'nhai' } });
+  });
+
+  it('lets an official correct the department, and records it once', async () => {
+    const t = setup();
+    expect(await t.service.changeDepartment('t1', 'municipal')).toMatchObject({ department: { en: 'Jaipur Nagar Nigam' } });
+    await t.service.changeDepartment('t1', 'municipal');
+    expect(t.ticket.fields).toMatchObject({ department: 'municipal', city: 'Jaipur' });
+    expect(t.events.create).toHaveBeenCalledOnce();
+    expect(t.events.create.mock.calls[0][0]).toMatchObject({ kind: 'department', detail: 'Jaipur Nagar Nigam' });
   });
 
   it('can send the message again', async () => {

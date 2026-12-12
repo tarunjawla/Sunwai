@@ -1,0 +1,86 @@
+import type { DomainFields } from './domain.js';
+
+/**
+ * Which department a complaint belongs to. Decided here, not by the AI: the AI
+ * only says what the problem is and, for roads, what kind of road it is on.
+ */
+
+export const DEPARTMENT_KEYS = ['nhai', 'pwd', 'water', 'electricity', 'municipal', 'undecided'] as const;
+export type DepartmentKey = (typeof DEPARTMENT_KEYS)[number];
+
+interface Name {
+  hi: string;
+  en: string;
+}
+
+export interface Department extends Name {
+  key: DepartmentKey;
+}
+
+/** A complaint's details once filed. `department` is missing on complaints filed before departments existed. */
+export type FiledFields = DomainFields & { department?: DepartmentKey };
+
+const NAMES: Record<DepartmentKey, Name> = {
+  nhai: { hi: 'NHAI', en: 'NHAI' },
+  pwd: { hi: 'PWD', en: 'PWD' },
+  water: { hi: 'जल विभाग', en: 'Water department' },
+  electricity: { hi: 'बिजली कंपनी', en: 'Electricity company' },
+  municipal: { hi: 'नगर निगम', en: 'Nagar Nigam' },
+  undecided: { hi: 'अभी तय नहीं', en: 'Not decided' },
+};
+
+/** What the same departments are called locally. Any other city uses the names above. */
+const LOCAL_NAMES: { city: RegExp; names: Partial<Record<DepartmentKey, Name>> }[] = [
+  {
+    city: /jaipur|जयपुर/i,
+    names: {
+      water: { hi: 'जलदाय विभाग', en: 'PHED (water)' },
+      electricity: { hi: 'जयपुर डिस्कॉम', en: 'JVVNL (electricity)' },
+      municipal: { hi: 'जयपुर नगर निगम', en: 'Jaipur Nagar Nigam' },
+    },
+  },
+  {
+    city: /bengaluru|bangalore|बेंगलुरु|बेंगलुरू|बैंगलोर|बंगलौर|बेंगलूरु/i,
+    names: {
+      water: { hi: 'BWSSB', en: 'BWSSB (water)' },
+      electricity: { hi: 'BESCOM', en: 'BESCOM (electricity)' },
+      municipal: { hi: 'GBA', en: 'GBA (city corporation)' },
+    },
+  },
+  {
+    city: /delhi|दिल्ली/i,
+    names: {
+      water: { hi: 'दिल्ली जल बोर्ड', en: 'Delhi Jal Board' },
+      municipal: { hi: 'MCD या NDMC', en: 'MCD or NDMC' },
+    },
+  },
+];
+
+const BY_ROAD: Record<NonNullable<DomainFields['road_type']>, DepartmentKey> = {
+  highway: 'nhai',
+  main: 'pwd',
+  local: 'municipal',
+  unknown: 'undecided',
+};
+
+const BY_CATEGORY: Record<Exclude<DomainFields['category'], 'roads' | null>, DepartmentKey> = {
+  water: 'water',
+  electricity: 'electricity',
+  garbage: 'municipal',
+  streetlight: 'municipal',
+  drainage: 'municipal',
+  other: 'undecided',
+};
+
+/** "undecided" goes to a person on the dashboard: better than sending it to the wrong office. */
+export function chooseDepartment({ category, road_type }: Partial<DomainFields>): DepartmentKey {
+  if (category === 'roads') return BY_ROAD[road_type ?? 'unknown'];
+  return category ? BY_CATEGORY[category] : 'undecided';
+}
+
+/** The department set on a complaint, or the one it would get, under its local name. */
+export function departmentOf(fields: Partial<FiledFields>): Department {
+  const key = fields.department ?? chooseDepartment(fields);
+  const local = LOCAL_NAMES.find(({ city }) => city.test(fields.city ?? ''))?.names[key];
+  return { key, ...(local ?? NAMES[key]) };
+}

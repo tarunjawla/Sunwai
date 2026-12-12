@@ -2,9 +2,10 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
-import { ChevronDown, MapPin, Phone, Search, Users } from "lucide-react";
+import { ChevronDown, Landmark, MapPin, Phone, Search, Users } from "lucide-react";
 import { api, ApiError, savePasscode, type Ticket, type TicketEvent, type TicketStatus } from "@/lib/api";
 import { categoryOf } from "@/lib/categories";
+import { DEPARTMENTS, DEPARTMENT_KEYS, type DepartmentKey } from "@/lib/departments";
 
 const STATUS: Record<TicketStatus, string> = {
   open: "Open",
@@ -123,6 +124,7 @@ interface ComplaintsProps {
 function Complaints({ tickets, updatedAt: now, stale, message, setMessage, showError, reload }: ComplaintsProps) {
   const [view, setView] = useState<View>("all");
   const [city, setCity] = useState("");
+  const [department, setDepartment] = useState<DepartmentKey | "">("");
   const [query, setQuery] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
   const [notify, setNotify] = useState(false);
@@ -136,10 +138,11 @@ function Complaints({ tickets, updatedAt: now, stale, message, setMessage, showE
     all: () => true,
   };
   const cities = [...new Set(tickets.map((t) => t.fields.city).filter((c): c is string => Boolean(c)))].sort();
-  const inCity = tickets.filter((t) => !city || t.fields.city === city);
+  const departments = DEPARTMENT_KEYS.filter((key) => tickets.some((t) => t.department.key === key));
+  const inScope = tickets.filter((t) => (!city || t.fields.city === city) && (!department || t.department.key === department));
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  const shown = inCity.filter((t) => {
-    const text = [t.reference, t.phone, ...Object.values(t.fields), categoryOf(t.fields.category).hi].join(" ").toLowerCase();
+  const shown = inScope.filter((t) => {
+    const text = [t.reference, t.phone, ...Object.values(t.fields), categoryOf(t.fields.category).hi, t.department.hi, t.department.en].join(" ").toLowerCase();
     return inView[view](t) && words.every((w) => text.includes(w));
   });
 
@@ -161,6 +164,8 @@ function Complaints({ tickets, updatedAt: now, stale, message, setMessage, showE
       const { notification: n } = await api.updateStatus(t.id, status, notify);
       return `now ${STATUS[status].toLowerCase()}${n ? (n.ok ? ", citizen told by message" : ", but the message wasn't sent") : ""}`;
     });
+  const changeDepartment = (t: Ticket, key: DepartmentKey) =>
+    act(t, async () => `department is now ${(await api.changeDepartment(t.id, key)).department.en}`);
   const resend = (t: Ticket) =>
     act(t, async () => ((await api.resendMessage(t.id)).notification?.ok ? "message sent" : "the message still wasn't sent"));
 
@@ -183,7 +188,7 @@ function Complaints({ tickets, updatedAt: now, stale, message, setMessage, showE
 
       <div role="group" aria-label="Filter by status" className="grid grid-cols-2 gap-x-2 gap-y-1 sm:grid-cols-5">
         {counts.map(([key, label]) => {
-          const count = inCity.filter(inView[key]).length;
+          const count = inScope.filter(inView[key]).length;
           return (
             <button
               key={key}
@@ -210,16 +215,20 @@ function Complaints({ tickets, updatedAt: now, stale, message, setMessage, showE
             className="min-h-11 w-full rounded-lg border border-line bg-receipt pr-3 pl-10 placeholder:text-muted"
           />
         </label>
-        <label className="relative">
-          <span className="sr-only">City</span>
-          <select value={city} onChange={(e) => setCity(e.target.value)} className="min-h-11 appearance-none rounded-lg border border-line bg-receipt pr-9 pl-3">
-            <option value="">All cities</option>
-            {cities.map((c) => (
-              <option key={c}>{c}</option>
-            ))}
-          </select>
-          <ChevronDown aria-hidden size={18} strokeWidth={1.75} className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-muted" />
-        </label>
+        <Select label="City" value={city} onChange={setCity}>
+          <option value="">All cities</option>
+          {cities.map((c) => (
+            <option key={c}>{c}</option>
+          ))}
+        </Select>
+        <Select label="Department" value={department} onChange={(key) => setDepartment(key as DepartmentKey | "")}>
+          <option value="">All departments</option>
+          {departments.map((key) => (
+            <option key={key} value={key}>
+              {DEPARTMENTS[key]}
+            </option>
+          ))}
+        </Select>
         {view !== "all" && (
           <button onClick={() => setView("all")} className="min-h-11 px-2 text-sm underline underline-offset-4 sm:hidden">
             Show all
@@ -248,6 +257,7 @@ function Complaints({ tickets, updatedAt: now, stale, message, setMessage, showE
             onToggle={() => setOpenId(openId === t.id ? null : t.id)}
             onNotify={setNotify}
             onStatus={(status) => void changeStatus(t, status)}
+            onDepartment={(key) => void changeDepartment(t, key)}
             onResend={() => void resend(t)}
           />
         ))}
@@ -270,10 +280,11 @@ interface ComplaintProps {
   onToggle: () => void;
   onNotify: (notify: boolean) => void;
   onStatus: (status: TicketStatus) => void;
+  onDepartment: (department: DepartmentKey) => void;
   onResend: () => void;
 }
 
-function Complaint({ ticket: t, now, open, saving, notify, onToggle, onNotify, onStatus, onResend }: ComplaintProps) {
+function Complaint({ ticket: t, now, open, saving, notify, onToggle, onNotify, onStatus, onDepartment, onResend }: ComplaintProps) {
   const category = categoryOf(t.fields.category);
   const danger = isDangerous(t);
   const place = [t.fields.location, t.fields.city].filter(Boolean).join(", ");
@@ -286,6 +297,9 @@ function Complaint({ ticket: t, now, open, saving, notify, onToggle, onNotify, o
         <span>
           <span className={`block leading-snug font-medium ${open ? "" : "line-clamp-2"}`}>{t.fields.description}</span>
           <span className="block text-sm text-muted">{place}</span>
+          <span className={`block text-sm ${t.department.key === "undecided" ? "font-medium text-stamp" : "text-muted"}`}>
+            {t.department.key === "undecided" ? "Choose a department" : t.department.en}
+          </span>
         </span>
         <span className="flex items-start gap-2 text-sm whitespace-nowrap">
           <span className="text-right">
@@ -335,6 +349,20 @@ function Complaint({ ticket: t, now, open, saving, notify, onToggle, onNotify, o
             )}
           </dl>
 
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span aria-hidden className="flex items-center gap-2 text-sm text-muted">
+              <Landmark size={16} strokeWidth={1.75} />
+              Department
+            </span>
+            <Select label="Department for this complaint" value={t.department.key} disabled={saving} onChange={(key) => onDepartment(key as DepartmentKey)}>
+              {DEPARTMENT_KEYS.map((key) => (
+                <option key={key} value={key}>
+                  {key === t.department.key ? t.department.en : DEPARTMENTS[key]}
+                </option>
+              ))}
+            </Select>
+          </div>
+
           <div className="flex flex-col gap-2">
             <div role="group" aria-label="Change status" className="flex flex-wrap gap-2">
               {STATUSES.map((s) => (
@@ -369,6 +397,31 @@ function Complaint({ ticket: t, now, open, saving, notify, onToggle, onNotify, o
   );
 }
 
+interface SelectProps {
+  label: string;
+  value: string;
+  disabled?: boolean;
+  onChange: (value: string) => void;
+  children: React.ReactNode;
+}
+
+function Select({ label, value, disabled, onChange, children }: SelectProps) {
+  return (
+    <label className="relative">
+      <span className="sr-only">{label}</span>
+      <select
+        value={value}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.value)}
+        className="min-h-11 max-w-full appearance-none rounded-lg border border-line bg-receipt pr-9 pl-3 disabled:opacity-60"
+      >
+        {children}
+      </select>
+      <ChevronDown aria-hidden size={18} strokeWidth={1.75} className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-muted" />
+    </label>
+  );
+}
+
 function Detail({ label, icon: Icon, children }: { label: string; icon?: typeof Phone; children: React.ReactNode }) {
   return (
     <div>
@@ -394,6 +447,7 @@ function HistoryLine({ at, children }: { at: string; children: React.ReactNode }
 
 function describe(e: TicketEvent): string {
   if (e.kind === "status") return `Marked ${STATUS[e.status].toLowerCase()}`;
+  if (e.kind === "department") return `Department changed to ${e.detail}`;
   const channel = e.channel === "whatsapp" ? "WhatsApp message" : "SMS";
   return e.ok ? `${channel} sent: ${STATUS[e.status].toLowerCase()}` : `Message not sent${e.detail ? `: ${e.detail.replaceAll('"', "")}` : ""}`;
 }

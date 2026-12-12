@@ -28,6 +28,11 @@ const BAD_PIN: Record<Lang, string> = {
   en: "A PIN code has six digits. Could you say it again? It's fine if you don't know it.",
 };
 
+const ASK_ROAD: Record<Lang, string> = {
+  hi: 'ये सड़क हाईवे है, मुख्य सड़क है, या मोहल्ले की गली?',
+  en: 'Is it a highway, a main road, or a street in a neighbourhood?',
+};
+
 /** Played when the AI can't be reached. The conversation is kept, so nothing said so far is lost. */
 export const SAY_AGAIN: Record<Lang, string> = {
   hi: 'माफ़ कीजिए, मुझे ठीक से सुनाई नहीं दिया। क्या आप फिर से बता सकते हैं?',
@@ -59,6 +64,11 @@ export function checkTurn(
   if (missing) {
     const badPhone = missing === 'phone' && turn.fields.phone;
     return { ...turn, fields, stage: 'collecting', reply: badPhone ? BAD_PHONE[lang] : ASK[missing][lang] };
+  }
+
+  // It decides the department. Marked unknown while asking, so it is only ever asked once.
+  if (fields.category === 'roads' && !fields.road_type) {
+    return { ...turn, fields: { ...fields, road_type: 'unknown' }, stage: 'collecting', reply: ASK_ROAD[lang] };
   }
 
   // Dropped, so someone who doesn't know the right one isn't asked forever.

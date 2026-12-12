@@ -56,6 +56,14 @@ export const FieldsSchema = z.object({
     .string()
     .nullable()
     .describe('6-digit PIN code as digits, converted from spoken words if needed. Null if the user doesn’t know it'),
+  road_type: z
+    .enum(['highway', 'main', 'local', 'unknown'])
+    .nullable()
+    .describe(
+      'Only when category is roads, otherwise null. highway: a national highway (NH, toll road). main: a big or ' +
+        'main city or state road. local: a street, lane or road inside a colony. Fill it from their words if they ' +
+        'make it clear ("गली में", "हाईवे पर"). unknown: you asked and they do not know. null: not asked yet.',
+    ),
   urgency: z
     .enum(['low', 'medium', 'high'])
     .nullable()

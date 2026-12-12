@@ -49,10 +49,13 @@ One conversation turn:
    phone. It keeps self-corrections ("teen din, no wait, chaar din") and converts spoken
    digits.
 4. If something required is missing, it asks for just that, in the user's language.
-5. It reads everything back and waits for a "haan". Phone and reference numbers are
+5. For a road, it also asks whether it's a highway, a main road or a neighbourhood street,
+   because that decides who repairs it: NHAI, the PWD or the Nagar Nigam.
+6. It reads everything back and waits for a "haan". Phone and reference numbers are
    spelled out by code, not the model, so the read-back always matches what's saved.
-6. On "haan", the complaint is filed and the user hears a reference number like `SUN-482113`.
-7. When an official marks it resolved on the dashboard, the citizen gets an SMS.
+7. On "haan", the complaint is filed and the user hears which department usually handles it,
+   and a reference number like `SUN-482113`.
+8. When an official marks it resolved on the dashboard, the citizen gets an SMS.
 
 ## Why these choices
 
@@ -70,11 +73,16 @@ One conversation turn:
 - **Replies are synthesized sentence by sentence in parallel**, so the voice starts in
   about a second instead of waiting for the whole reply.
 
+- **The department is chosen by code, not the AI.** The AI only says what the problem is and
+  what kind of road it's on. If nobody can tell, a person chooses on the dashboard instead of
+  the complaint going to the wrong office. Nothing is sent to a department automatically.
+
 ## Project layout
 
 | Path | What |
 |---|---|
 | `backend/src/assistant/domain.ts` | Everything problem-specific: purpose, fields, required fields, keywords |
+| `backend/src/assistant/departments.ts` | Which department handles what, and its local name in each city |
 | `backend/src/assistant/llm.service.ts` | The prompt and structured output for each turn |
 | `backend/src/assistant/assistant.service.ts` | One spoken turn: LLM → read-back numbers → speech |
 | `backend/src/speech/stt.gateway.ts` | Live transcription proxy (browser ↔ Sarvam), push-to-talk |

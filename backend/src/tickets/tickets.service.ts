@@ -5,6 +5,7 @@ import { literal, UniqueConstraintError, type Transaction } from 'sequelize';
 import { Ticket, type TicketStatus } from './ticket.model.js';
 import { TicketEvent } from './ticket-event.model.js';
 import { NotifyService, type NotifyResult } from '../notify/notify.service.js';
+import { chooseDepartment, departmentOf, type DepartmentKey } from '../assistant/departments.js';
 import { DOMAIN, type DomainFields } from '../assistant/domain.js';
 
 const STATUS_TEXT: Record<TicketStatus, { hi: string; en: string }> = {
@@ -37,13 +38,14 @@ export class TicketsService {
     conversationId: string,
     transaction?: Transaction,
   ): Promise<Ticket> {
+    const filed = { ...fields, department: chooseDepartment(fields) };
     const prefix = DOMAIN.smsBrand.slice(0, 3).toUpperCase();
     for (let tries = 1; ; tries++) {
       const reference = `${prefix}-${randomInt(100_000, 1_000_000)}`;
       try {
         return await this.tickets.sequelize!.transaction({ transaction }, (savepoint) =>
           this.tickets.create(
-            { reference, fields, phone: fields.phone, language, conversationId },
+            { reference, fields: filed, phone: fields.phone, language, conversationId },
             { transaction: savepoint },
           ),
         );
@@ -54,7 +56,7 @@ export class TicketsService {
     }
   }
 
-  /** Urgent complaints still waiting for action come first, then newest first. Includes each one's history. */
+  /** Urgent complaints still waiting for action come first, then newest first. Includes each one's department and history. */
   async list() {
     const urgentFirst = literal(
       `CASE WHEN "fields"->>'urgency' = 'high' AND "status" IN ('open', 'in_progress') THEN 0 ELSE 1 END`,
@@ -64,7 +66,11 @@ export class TicketsService {
       where: { ticketId: tickets.map((t) => t.id) },
       order: [['createdAt', 'ASC']],
     });
-    return tickets.map((t) => ({ ...t.toJSON(), events: events.filter((e) => e.ticketId === t.id) }));
+    return tickets.map((t) => ({
+      ...t.toJSON(),
+      department: departmentOf(t.fields),
+      events: events.filter((e) => e.ticketId === t.id),
+    }));
   }
 
   async get(idOrReference: string) {
@@ -87,6 +93,23 @@ export class TicketsService {
       await this.events.create({ ticketId: ticket.id, kind: 'status', status }, { transaction });
     });
     return { ticket, notification: notify ? await this.tellCitizen(ticket) : null };
+  }
+
+  /** For when the road turned out to be someone else's, or nobody could tell at filing. */
+  async changeDepartment(id: string, key: DepartmentKey) {
+    const ticket = await this.get(id);
+    const fields = { ...ticket.fields, department: key };
+    const department = departmentOf(fields);
+    if (departmentOf(ticket.fields).key === key) return { department };
+
+    await this.tickets.sequelize!.transaction(async (transaction) => {
+      await ticket.update({ fields }, { transaction });
+      await this.events.create(
+        { ticketId: ticket.id, kind: 'department', status: ticket.status, detail: department.en },
+        { transaction },
+      );
+    });
+    return { department };
   }
 
   /** Sends the current status again, for when the first message failed. */
