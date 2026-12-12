@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { WS_URL } from "./api";
+import { judgeTurn } from "./heardSpeech";
 
 export type MicState = "idle" | "connecting" | "listening" | "finishing";
 
@@ -9,7 +10,8 @@ export type MicState = "idle" | "connecting" | "listening" | "finishing";
  * Tap-to-talk live transcription.
  *
  * start():  opens the mic and a socket to the backend, streams 16 kHz PCM.
- * stop():   tells the server the user finished; resolves with the final text.
+ * stop():   tells the server the user finished; resolves with the final text,
+ *           or "" (and sets `error`) if the mic didn't pick up any speech.
  * cancel(): stops listening and throws the text away.
  *
  * onSilence is called once per turn when the user has spoken and then gone
@@ -22,6 +24,11 @@ const SILENCE_MS = 1500;
 const NO_SPEECH_MS = 8000;
 const MAX_TURN_MS = 20000;
 
+// One level reading covers 128 samples, about 2.7 ms at 48 kHz.
+const BLOCK_SAMPLES = 128;
+// Softer than the threshold that ends a turn, so quiet speakers still count.
+const SOFT_VOICE = 0.004;
+
 export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => void } = {}) {
   const [state, setState] = useState<MicState>("idle");
   const [partial, setPartial] = useState("");
@@ -31,6 +38,7 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
   const wsRef = useRef<WebSocket | null>(null);
   const ctxRef = useRef<AudioContext | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const micName = useRef("");
   const sendingRef = useRef(false);
   const finalResolver = useRef<((text: string) => void) | null>(null);
   const finalText = useRef("");
@@ -45,10 +53,10 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
   // background noise, so steady traffic or hall noise doesn't keep the turn
   // open. (Partial transcripts aren't used: the speech service sometimes
   // "hears" words in silence, which kept turns open.)
-  const vad = useRef({ startedAt: 0, lastVoiceAt: 0, heard: false, noise: 0, loudRun: 0, fired: true });
+  const vad = useRef({ startedAt: 0, lastVoiceAt: 0, heard: false, noise: 0, loudRun: 0, fired: true, peak: 0, voiceMs: 0 });
   const resetVad = () => {
     const now = performance.now();
-    vad.current = { startedAt: now, lastVoiceAt: now, heard: false, noise: 0, loudRun: 0, fired: false };
+    vad.current = { startedAt: now, lastVoiceAt: now, heard: false, noise: 0, loudRun: 0, fired: false, peak: 0, voiceMs: 0 };
   };
   const markVoice = () => {
     vad.current.lastVoiceAt = performance.now();
@@ -59,9 +67,11 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
     if (v.fired || !sendingRef.current) return;
     const now = performance.now();
     const elapsed = now - v.startedAt;
+    v.peak = Math.max(v.peak, level);
     // Background level: drops quickly to the quietest moments, rises slowly,
     // so speech right after the mic opens isn't mistaken for background.
     v.noise = v.noise === 0 ? level : level < v.noise ? v.noise * 0.9 + level * 0.1 : v.noise * 0.999 + level * 0.001;
+    if (level > Math.max(SOFT_VOICE, v.noise * 2.5)) v.voiceMs += (BLOCK_SAMPLES / (ctxRef.current?.sampleRate ?? 48000)) * 1000;
     if (elapsed < 300) return;
     const threshold = Math.max(0.015, v.noise * 2.5);
     if (level > threshold) {
@@ -86,14 +96,18 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
       ws.onopen = () => resolve();
       ws.onerror = () => reject(new Error("Could not reach the speech server"));
     });
+    // Don't flash words the speech service made up out of silence.
+    const showPartial = (text: string) => {
+      if (judgeTurn(vad.current, text) === "ok") setPartial(text);
+    };
     ws.onmessage = (ev) => {
       const msg = JSON.parse(ev.data as string) as { type: string; text?: string; message?: string };
       if (msg.type === "partial") {
-        setPartial(msg.text ?? "");
+        showPartial(msg.text ?? "");
       }
       if (msg.type === "final") {
         finalText.current = [finalText.current, msg.text ?? ""].filter(Boolean).join(" ");
-        setPartial(finalText.current);
+        showPartial(finalText.current);
         finalResolver.current?.(finalText.current);
         finalResolver.current = null;
       }
@@ -139,9 +153,23 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
     });
     streamRef.current = stream;
+    micName.current = stream.getAudioTracks()[0]?.label ?? "";
     sourceRef.current = ctx.createMediaStreamSource(stream);
     sourceRef.current.connect(node);
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /** Returns the text if someone really spoke; otherwise explains and returns "". */
+  const checkHeard = useCallback((text: string) => {
+    const verdict = judgeTurn(vad.current, text);
+    if (verdict === "ok") return text;
+    setPartial("");
+    setError(
+      verdict === "no-sound"
+        ? `आपकी आवाज़ नहीं आ रही, माइक जाँचें। · I can't hear you, check your microphone${micName.current && ` (using: ${micName.current})`}`
+        : "कुछ सुनाई नहीं दिया। माइक दबाकर फिर बोलें। · I didn't hear anything. Tap the mic and try again",
+    );
+    return "";
   }, []);
 
   const releaseMic = useCallback(() => {
@@ -181,16 +209,16 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
       const timeout = setTimeout(() => {
         finalResolver.current = null;
         setState("idle");
-        resolve(finalText.current);
+        resolve(checkHeard(finalText.current));
       }, 4000);
       finalResolver.current = (text) => {
         clearTimeout(timeout);
         setState("idle");
-        resolve(text);
+        resolve(checkHeard(text));
       };
       wsRef.current?.send(JSON.stringify({ type: "stop" }));
     });
-  }, [releaseMic]);
+  }, [releaseMic, checkHeard]);
 
   const cancel = useCallback(() => {
     if (!sendingRef.current) return;
