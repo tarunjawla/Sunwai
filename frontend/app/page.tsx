@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useState, type ButtonHTMLAttributes, type FormEvent } from "react";
 import Link from "next/link";
 import { ArrowUp, Check, Keyboard, Mic, Pencil, RotateCcw, Volume2, X } from "lucide-react";
 import { Logo } from "@/components/Logo";
@@ -8,6 +8,7 @@ import { Receipt } from "@/components/Receipt";
 import { ShareReceipt } from "@/components/ShareReceipt";
 import { VoiceBars } from "@/components/VoiceBars";
 import { sayIn, type Say } from "@/lib/language";
+import { useHoldToTalk } from "@/lib/useHoldToTalk";
 import { useConversation, type Phase } from "@/lib/useConversation";
 
 const EXAMPLES: [string, string][] = [
@@ -27,6 +28,9 @@ export default function TalkPage() {
   const confirming = last?.stage === "confirming" && (phase === "idle" || phase === "listening" || phase === "speaking");
   const hasDetails = last && Object.values(last.fields).some(Boolean);
   const reply = onScreen(talk.reply, last?.stage === "confirming");
+  const onTap = filed && phase !== "listening" ? talk.startAgain : () => void talk.onMicTap();
+  // Not on a filed receipt: a stray touch there would clear it.
+  const hold = useHoldToTalk({ press: talk.onPress, release: talk.onRelease, tap: onTap, enabled: !typing && !(filed && phase !== "listening") });
   const started = Boolean(last || heard || error) || phase !== "idle";
 
   return (
@@ -107,7 +111,9 @@ export default function TalkPage() {
             started={started}
             filed={Boolean(filed)}
             say={say}
-            onTap={filed && phase !== "listening" ? talk.startAgain : () => void talk.onMicTap()}
+            holding={talk.holding}
+            letGo={hold.letGo}
+            button={hold.button}
           />
         )}
         {!started && (
@@ -160,43 +166,59 @@ interface TalkButtonProps {
   started: boolean;
   filed: boolean;
   say: Say;
-  onTap: () => void;
+  holding: boolean;
+  /** Held for the first time on a phone, which can only listen once the finger lifts. */
+  letGo: boolean;
+  button: ButtonHTMLAttributes<HTMLButtonElement>;
 }
 
-function TalkButton({ phase, level, confirming, started, filed, say, onTap }: TalkButtonProps) {
+function TalkButton({ phase, level, confirming, started, filed, say, holding, letGo, button }: TalkButtonProps) {
   const listening = phase === "listening";
   const busy = phase === "thinking" || phase === "opening";
-  const title = listening
+  const title = letGo
+    ? say("छोड़िए, फिर बोलिए", "Let go, then speak")
+    : listening
     ? say("बोलिए, मैं सुन रही हूँ", "Go ahead, I'm listening")
     : phase === "thinking" ? say("समझ रही हूँ…", "Working it out…")
     : phase === "opening" ? say("माइक चालू हो रहा है…", "Turning the mic on…")
     : phase === "speaking" ? say("बीच में बोलने के लिए दबाएँ", "Tap to interrupt")
     : filed ? say("एक और शिकायत", "File another")
     : say("दबाकर बोलिए", "Tap and speak");
-  const hint = listening
+  const hint = letGo
+    ? ""
+    : listening && holding
+    ? say("छोड़ते ही चला जाएगा", "Sends when you let go")
+    : listening
     ? confirming
       ? say("बोलकर भी बता सकते हैं", "Or just say it")
-      : say("रुकते ही अपने-आप चला जाएगा", "Sends by itself when you pause")
+      : say("रुकते ही चला जाएगा। शोर हो तो दबाए रखें", "Sends when you pause. Noisy? Hold the button")
     : !started ? "Tap and speak, in Hindi or English" : "";
 
   return (
     <div className="flex flex-col items-center gap-2 text-center short:gap-1">
       {(listening || busy) && <VoiceBars level={level} waiting={busy} />}
-      {!busy && (
+      {/* Stays while held: a phone loses track of a finger whose button disappears. */}
+      {(!busy || (holding && phase === "opening")) && (
         <button
-          onClick={onTap}
+          {...button}
+          data-talk
           aria-label={listening ? say("हो गया, भेजें", "Done, send it") : title}
-          className={`flex items-center justify-center rounded-full transition-transform duration-100 active:scale-95 ${
-            listening ? "size-16 bg-ink text-turn" : `${started ? "size-20 short:size-16" : "size-28 short:size-20"} bg-turn text-ink`
+          className={`flex touch-none items-center justify-center rounded-full transition-transform duration-100 select-none [-webkit-touch-callout:none] active:scale-95 ${
+            listening || holding ? "size-16 bg-ink text-turn" : `${started ? "size-20 short:size-16" : "size-28 short:size-20"} bg-turn text-ink`
           }`}
         >
-          {listening ? <ArrowUp aria-hidden size={28} strokeWidth={2} /> : <Mic aria-hidden size={started ? 32 : 44} strokeWidth={1.75} />}
+          {listening && !holding ? <ArrowUp aria-hidden size={28} strokeWidth={2} /> : <Mic aria-hidden size={holding ? 28 : started ? 32 : 44} strokeWidth={1.75} />}
         </button>
       )}
       <p className="text-xl font-semibold" role="status">
         {title}
       </p>
-      {hint && <p className={`text-base ${listening ? "" : "text-muted"}`}>{hint}</p>}
+      {hint && (
+        <p className={`text-base ${listening ? "" : "text-muted"}`}>
+          {hint}
+          {!started && <span className="hidden [@media(hover:hover)]:inline">. Or hold Space</span>}
+        </p>
+      )}
     </div>
   );
 }

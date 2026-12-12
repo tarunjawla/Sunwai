@@ -23,6 +23,10 @@ const saved = {
   unanswered: "unanswered-turn",
 };
 
+// A press longer than this is a hold; people also let go just before their last word ends.
+export const HOLD_MS = 400;
+const TAIL_MS = 250;
+
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
@@ -44,6 +48,9 @@ export function useConversation() {
   const unanswered = useRef<Turn | null>(null);
   const [failed, setFailed] = useState(false);
   const silentTurns = useRef(0);
+  /** The press being held: when it began, and whether it opened the mic. */
+  const press = useRef<{ at: number; opening: boolean } | null>(null);
+  const [holding, setHolding] = useState(false);
   const visit = useRef(0); // goes up with every "New complaint"
 
   // Short "one second…" clips played while the AI thinks, so there's no dead air.
@@ -112,6 +119,7 @@ export function useConversation() {
   /** Stop listening and send what was heard: on a tap, or by itself after a pause. */
   async function finish(byItself = false) {
     const during = visit.current;
+    endPress();
     const text = await mic.stop();
     if (during !== visit.current) return;
     if (text) return send(text);
@@ -132,6 +140,7 @@ export function useConversation() {
 
   function reset() {
     visit.current++;
+    endPress();
     player.stop();
     mic.cancel();
     conversationId.current = undefined;
@@ -200,6 +209,49 @@ export function useConversation() {
     }
   }
 
+  function endPress() {
+    press.current = null;
+    setHolding(false);
+  }
+
+  /**
+   * The mic or Space went down. Listens at once, so no words are lost; what the
+   * press means is decided in onRelease. Returns false if it can't start from
+   * here, and should be treated as a tap once it is let go.
+   */
+  function onPress(startsAudio: boolean): boolean {
+    const opening = mic.state === "idle";
+    if (thinking || (!opening && mic.state !== "listening") || (!startsAudio && !mic.opened())) return false;
+    player.unlock();
+    mic.hold(true);
+    setHolding(true);
+    press.current = { at: performance.now(), opening };
+    if (opening) {
+      player.stop();
+      setError(null);
+      void mic.start();
+    }
+    return true;
+  }
+
+  /** Let go. `interrupted`: the press was cut short, by another window or the phone itself. */
+  async function onRelease(interrupted = false) {
+    const pressed = press.current;
+    if (!pressed) return;
+    endPress();
+    mic.hold(false); // from here a pause ends the turn, as after a tap
+    const long = performance.now() - pressed.at >= HOLD_MS;
+    if (interrupted || !mic.now().listening) return;
+    // A slow tap with nothing said is still a tap.
+    if (long ? !mic.now().spoken && !mic.partial : pressed.opening) return;
+    if (long) {
+      const during = visit.current;
+      await wait(TAIL_MS);
+      if (during !== visit.current || !mic.now().listening) return;
+    }
+    await finish();
+  }
+
   const phase: Phase =
     thinking || mic.state === "finishing" ? "thinking"
     : mic.state === "listening" ? "listening"
@@ -217,6 +269,10 @@ export function useConversation() {
     error: error ?? mic.error,
     canRetry: phase === "idle" && (failed || mic.unsent),
     onMicTap,
+    onPress,
+    onRelease,
+    /** The mic or Space is being held down. */
+    holding,
     retry: () => {
       player.unlock();
       void retry();
