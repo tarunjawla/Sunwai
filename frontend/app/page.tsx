@@ -1,138 +1,270 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type FormEvent } from "react";
 import Link from "next/link";
-import { useConversation } from "@/lib/useConversation";
+import { ArrowUp, Check, Keyboard, Mic, Pencil, RotateCcw, Share2, Volume2, X } from "lucide-react";
+import { Receipt } from "@/components/Receipt";
+import { VoiceBars } from "@/components/VoiceBars";
+import { sayIn, type Say } from "@/lib/language";
+import { useConversation, type Phase } from "@/lib/useConversation";
 
-// Labels for the details card. Keep in sync with backend/src/assistant/domain.ts.
-const FIELD_LABELS: Record<string, string> = {
-  category: "समस्या / Issue",
-  description: "विवरण / Details",
-  location: "जगह / Location",
-  city: "शहर / City",
-  urgency: "Urgency",
-  name: "नाम / Name",
-  phone: "फ़ोन / Phone",
-};
+const EXAMPLES: [string, string][] = [
+  ["“हमारी गली की streetlight तीन दिन से बंद है”", "“The streetlight in our lane has been off for three days”"],
+  ["“मंदिर के पास सड़क पर बड़ा गड्ढा है”", "“There's a big pothole near the temple”"],
+];
 
 export default function TalkPage() {
-  const { bubbles, last, thinking, mic, error, canRetry, onMicTap, retry, sendTyped, reset } = useConversation();
-  const [typed, setTyped] = useState("");
+  const talk = useConversation();
+  const { phase, last, heard, error } = talk;
+  const [typing, setTyping] = useState(false);
 
-  const listening = mic.state === "listening";
-  const busy = mic.state === "connecting" || mic.state === "finishing" || thinking;
-  const ring = listening ? Math.min(1, mic.level * 8) : 0;
+  // Hindi first; English once the person speaks English.
+  const say = sayIn(last?.replyLanguage.startsWith("en") ? "en" : "hi");
+  const myTurn = phase === "listening";
+  const filed = last?.stage === "confirmed" && last.ticket;
+  const confirming = last?.stage === "confirming" && (phase === "idle" || phase === "listening" || phase === "speaking");
+  const hasDetails = last && Object.values(last.fields).some(Boolean);
+  const reply = onScreen(talk.reply, last?.stage === "confirming");
+  const started = Boolean(last || heard || error) || phase !== "idle";
 
   return (
-    <main className="mx-auto flex w-full max-w-xl flex-1 flex-col gap-4 px-4 py-6">
-      <header className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold">Sunwai</h1>
-          <p className="text-sm text-neutral-500">बोलकर शिकायत दर्ज करें · File a complaint by voice</p>
-        </div>
-        <Link href="/dashboard" className="text-sm text-indigo-600 underline">
-          Dashboard
-        </Link>
+    <div className={`flex min-h-dvh flex-1 flex-col transition-colors duration-200 ${myTurn ? "bg-turn" : "bg-paper"}`}>
+      <header className="mx-auto flex w-full max-w-4xl items-center gap-1 px-4 pt-3">
+        <h1 className="mr-auto text-2xl font-semibold">
+          सुनवाई <span className="text-base font-medium">Sunwai</span>
+        </h1>
+        {talk.canReplay && (
+          <IconButton label={say("फिर सुनें", "Hear it again")} onClick={talk.replay}>
+            <Volume2 aria-hidden size={22} strokeWidth={1.75} />
+          </IconButton>
+        )}
+        {started && (
+          <IconButton label={say("शुरू से", "Start over")} onClick={talk.reset}>
+            <RotateCcw aria-hidden size={22} strokeWidth={1.75} />
+          </IconButton>
+        )}
+        <IconButton label={typing ? say("बोलकर बताएँ", "Speak instead") : say("लिखकर बताएँ", "Type instead")} onClick={() => setTyping(!typing)}>
+          {typing ? <X aria-hidden size={22} strokeWidth={1.75} /> : <Keyboard aria-hidden size={22} strokeWidth={1.75} />}
+        </IconButton>
       </header>
 
-      {last?.ticket && (
-        <div className="rounded-xl border border-green-300 bg-green-50 p-4 text-green-900">
-          <p className="text-sm">शिकायत दर्ज हो गई · Complaint registered</p>
-          <p className="text-3xl font-bold tracking-wider">{last.ticket.reference}</p>
-        </div>
-      )}
-
-      <section className="flex flex-1 flex-col gap-2 overflow-y-auto">
-        {bubbles.length === 0 && (
-          <p className="mt-8 text-center text-neutral-500">
-            बटन दबाएँ और अपनी समस्या बताइए।
-            <br />
-            Tap the button and describe the problem.
-          </p>
-        )}
-        {bubbles.map((b, i) => (
-          <div
-            key={i}
-            className={`max-w-[85%] rounded-2xl px-4 py-2 text-lg ${
-              b.role === "user" ? "self-end bg-indigo-600 text-white" : "self-start bg-neutral-100 text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100"
-            }`}
-          >
-            {b.text}
-          </div>
-        ))}
-        {(listening || mic.state === "finishing") && mic.partial && (
-          <div className="max-w-[85%] self-end rounded-2xl border-2 border-dashed border-indigo-300 px-4 py-2 text-lg text-neutral-600">
-            {mic.partial}
+      <main
+        className={`mx-auto flex w-full max-w-4xl flex-1 flex-col gap-4 px-4 pt-4 ${hasDetails ? "md:grid md:grid-cols-[minmax(0,1fr)_22rem] md:items-start md:gap-10 md:pt-12" : ""}`}
+      >
+        {hasDetails && (
+          <div className="md:order-last">
+            <Receipt answer={last} say={say} />
+            {filed && <ShareButton reference={filed.reference} say={say} />}
           </div>
         )}
-        {thinking && <div className="self-start px-2 text-neutral-500">…</div>}
-      </section>
+        {started ? (
+          <div aria-live="polite" className="my-auto flex flex-col gap-4 md:my-0">
+            {/* The question stays on screen while it is being answered. */}
+            {reply && phase !== "thinking" && (
+              <p className={`${myTurn && heard ? "text-xl leading-snug" : "text-3xl leading-snug font-medium md:text-4xl md:leading-snug"}`}>{reply}</p>
+            )}
+            {heard && (phase === "listening" || phase === "thinking" || !reply || talk.canRetry) && (
+              <p className="text-3xl leading-snug font-medium md:text-4xl md:leading-snug">{heard}</p>
+            )}
+          </div>
+        ) : (
+          <Welcome />
+        )}
+      </main>
 
-      {last && Object.values(last.fields).some(Boolean) && (
-        <section className="rounded-xl border border-neutral-200 p-3 text-sm dark:border-neutral-700">
-          {Object.entries(FIELD_LABELS).map(([key, label]) => (
-            <div key={key} className="flex gap-2 py-0.5">
-              <span className={last.fields[key] ? "text-green-600" : "text-neutral-400"}>
-                {last.fields[key] ? "✓" : "○"}
-              </span>
-              <span className="w-32 shrink-0 text-neutral-500">{label}</span>
-              <span>{last.fields[key] ?? "—"}</span>
-            </div>
-          ))}
-        </section>
-      )}
-
-      {error && (
-        <div role="alert" className="text-center text-red-600">
-          <p>{error}</p>
-          {canRetry && (
-            <button onClick={retry} className="mt-2 rounded-lg border border-red-600 px-4 py-2 font-medium">
-              फिर भेजें · Try again
+      <footer className="sticky bottom-0 bg-inherit mx-auto flex w-full max-w-4xl flex-col items-center gap-3 px-4 pt-4 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
+        {error && <Problem message={error} retry={talk.canRetry ? talk.retry : undefined} />}
+        {confirming && !typing && (
+          <div className="grid w-full max-w-md grid-cols-2 gap-2">
+            <button
+              onClick={() => talk.sendText(say("हाँ, सही है", "Yes, that's correct"))}
+              className="flex min-h-14 items-center justify-center gap-2 rounded-xl bg-ink px-3 text-lg font-medium text-white"
+            >
+              <Check aria-hidden size={22} strokeWidth={2} />
+              {say("हाँ, सही है", "Yes, correct")}
             </button>
-          )}
-        </div>
-      )}
-
-      <div className="flex flex-col items-center gap-3 pb-4">
-        <button
-          onClick={() => void onMicTap()}
-          disabled={busy}
-          aria-label={listening ? "Stop and send" : "Start speaking"}
-          className={`h-28 w-28 rounded-full text-5xl text-white shadow-lg transition disabled:opacity-60 ${
-            listening ? "bg-red-600" : "bg-indigo-600"
-          }`}
-          style={{ boxShadow: listening ? `0 0 0 ${8 + ring * 24}px rgba(220,38,38,0.25)` : undefined }}
-        >
-          {listening ? "■" : "🎤"}
-        </button>
-        <p className="text-sm text-neutral-500">
-          {listening ? "सुन रही हूँ… रुकने पर अपने-आप भेज दूँगी · Listening, sends when you pause" : busy ? "…" : "दबाकर बोलें · Tap to speak"}
-        </p>
-
-        <form
-          className="flex w-full gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            sendTyped(typed);
-            setTyped("");
-          }}
-        >
-          <input
-            value={typed}
-            onChange={(e) => setTyped(e.target.value)}
-            placeholder="या यहाँ लिखें · or type here"
-            className="flex-1 rounded-lg border border-neutral-300 px-3 py-2 dark:border-neutral-700 dark:bg-neutral-900"
-          />
-          <button className="rounded-lg bg-neutral-800 px-4 text-white" disabled={thinking}>
-            Send
-          </button>
-        </form>
-        {bubbles.length > 0 && (
-          <button onClick={reset} className="text-sm text-neutral-500 underline">
-            New complaint
-          </button>
+            <button
+              onClick={() => talk.sendText(say("कुछ बदलना है", "I want to change something"))}
+              className="flex min-h-14 items-center justify-center gap-2 rounded-xl border-2 border-ink px-3 text-lg font-medium"
+            >
+              <Pencil aria-hidden size={20} strokeWidth={1.75} />
+              {say("बदलना है", "Change it")}
+            </button>
+          </div>
         )}
+        {typing ? (
+          <TypeBox say={say} disabled={phase === "thinking"} onSend={talk.sendText} />
+        ) : (
+          <TalkButton
+            phase={phase}
+            level={talk.level}
+            confirming={confirming}
+            started={started}
+            filed={Boolean(filed)}
+            say={say}
+            onTap={filed && phase !== "listening" ? talk.startAgain : () => void talk.onMicTap()}
+          />
+        )}
+        {!started && (
+          <Link href="/dashboard" className="flex min-h-11 items-center text-sm text-muted underline underline-offset-4">
+            Officials&apos; dashboard
+          </Link>
+        )}
+      </footer>
+    </div>
+  );
+}
+
+/** The receipt already shows the details and number that are read aloud, so the screen leaves them out. */
+function onScreen(reply: string, confirming: boolean): string {
+  const sentences = reply.split(/(?<=[।.?!])\s+/);
+  if (confirming) return sentences.at(-1)!;
+  const spelledOut = /(\b\w\s){5}/; // "S U N 4 8 2 1 1 3"
+  return sentences.filter((s) => !spelledOut.test(s)).join(" ") || reply;
+}
+
+function Welcome() {
+  return (
+    <div className="my-auto flex flex-col gap-6 py-6 md:items-center md:text-center">
+      <div>
+        <p className="text-4xl leading-tight font-semibold md:text-5xl md:leading-tight">
+          सड़क, पानी, बिजली की
+          <br />
+          शिकायत बोलकर दर्ज करें
+        </p>
+        <p className="mt-2 text-lg text-muted">Say what&apos;s wrong in your area</p>
       </div>
-    </main>
+      <ul className="flex flex-col gap-3 text-lg leading-snug">
+        {EXAMPLES.map(([hi, en]) => (
+          <li key={en}>
+            {hi}
+            <span lang="en" className="block text-sm text-muted">
+              {en}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+interface TalkButtonProps {
+  phase: Phase;
+  level: number;
+  confirming: boolean;
+  started: boolean;
+  filed: boolean;
+  say: Say;
+  onTap: () => void;
+}
+
+function TalkButton({ phase, level, confirming, started, filed, say, onTap }: TalkButtonProps) {
+  const listening = phase === "listening";
+  const busy = phase === "thinking" || phase === "opening";
+  const title = listening
+    ? say("बोलिए, मैं सुन रही हूँ", "Go ahead, I'm listening")
+    : phase === "thinking" ? say("समझ रही हूँ…", "Working it out…")
+    : phase === "opening" ? say("माइक चालू हो रहा है…", "Turning the mic on…")
+    : phase === "speaking" ? say("बीच में बोलने के लिए दबाएँ", "Tap to interrupt")
+    : filed ? say("एक और शिकायत", "File another")
+    : say("दबाकर बोलिए", "Tap and speak");
+  const hint = listening
+    ? confirming
+      ? say("बोलकर भी बता सकते हैं", "Or just say it")
+      : say("रुकते ही अपने-आप चला जाएगा", "Sends by itself when you pause")
+    : !started ? "Tap and speak, in Hindi or English" : "";
+
+  return (
+    <div className="flex flex-col items-center gap-2 text-center">
+      {(listening || busy) && <VoiceBars level={level} waiting={busy} />}
+      {!busy && (
+        <button
+          onClick={onTap}
+          aria-label={listening ? say("हो गया, भेजें", "Done, send it") : title}
+          className={`flex items-center justify-center rounded-full transition-transform duration-100 active:scale-95 ${
+            listening ? "size-16 bg-ink text-turn" : `${started ? "size-20" : "size-28"} bg-turn text-ink`
+          }`}
+        >
+          {listening ? <ArrowUp aria-hidden size={28} strokeWidth={2} /> : <Mic aria-hidden size={started ? 32 : 44} strokeWidth={1.75} />}
+        </button>
+      )}
+      <p className="text-xl font-semibold" role="status">
+        {title}
+      </p>
+      {hint && <p className={`text-base ${listening ? "" : "text-muted"}`}>{hint}</p>}
+    </div>
+  );
+}
+
+function TypeBox({ say, disabled, onSend }: { say: Say; disabled: boolean; onSend: (text: string) => void }) {
+  function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const text = String(new FormData(form).get("text")).trim();
+    if (!text || disabled) return;
+    onSend(text);
+    form.reset();
+  }
+  return (
+    <form onSubmit={submit} className="flex w-full max-w-xl gap-2">
+      <input
+        name="text"
+        autoFocus
+        autoComplete="off"
+        aria-label={say("अपनी बात लिखें", "Type your message")}
+        placeholder={say("यहाँ लिखें", "Type here")}
+        className="min-h-14 min-w-0 flex-1 rounded-xl border-2 border-ink bg-receipt px-4 text-lg placeholder:text-muted"
+      />
+      <button aria-label={say("भेजें", "Send")} className="flex size-14 shrink-0 items-center justify-center rounded-xl bg-ink text-white">
+        <ArrowUp aria-hidden size={24} strokeWidth={2} />
+      </button>
+    </form>
+  );
+}
+
+/** Messages come as "Hindi · English"; both are shown, as the person may read either. */
+function Problem({ message, retry }: { message: string; retry?: () => void }) {
+  const [first, second] = message.split(" · ");
+  return (
+    <div role="alert" className="flex w-full max-w-md flex-col items-center gap-2 rounded-xl border-2 border-danger bg-receipt p-4 text-center">
+      <p className="text-lg leading-snug font-medium">{first}</p>
+      {second && <p className="text-base leading-snug text-muted">{second}</p>}
+      {retry && (
+        <button onClick={retry} className="mt-1 min-h-12 rounded-xl bg-ink px-6 text-lg font-medium text-white">
+          फिर भेजें <span className="text-base">Send again</span>
+        </button>
+      )}
+    </div>
+  );
+}
+
+function ShareButton({ reference, say }: { reference: string; say: Say }) {
+  const [copied, setCopied] = useState(false);
+  const text = say(`मेरी शिकायत दर्ज हो गई है। नंबर: ${reference}`, `My complaint is registered. Number: ${reference}`);
+
+  async function share() {
+    try {
+      if (navigator.share) await navigator.share({ text });
+      else {
+        await navigator.clipboard.writeText(text);
+        setCopied(true);
+      }
+    } catch {
+      // Closed the share sheet without choosing anything.
+    }
+  }
+  return (
+    <button onClick={() => void share()} className="mt-2 flex min-h-11 items-center gap-2 px-4 font-medium">
+      <Share2 aria-hidden size={18} strokeWidth={1.75} />
+      {copied ? say("कॉपी हो गया", "Copied") : say("नंबर भेजें या संभालें", "Share or save the number")}
+    </button>
+  );
+}
+
+function IconButton({ label, onClick, children }: { label: string; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button onClick={onClick} aria-label={label} title={label} className="flex size-11 items-center justify-center rounded-full hover:bg-ink/8">
+      {children}
+    </button>
   );
 }
