@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { ChevronDown, MapPin, Phone, Search, Users } from "lucide-react";
+import { Logo } from "@/components/Logo";
 import { api, ApiError, savePasscode, type Ticket, type TicketEvent, type TicketStatus } from "@/lib/api";
 import { categoryOf } from "@/lib/categories";
 
@@ -85,7 +86,10 @@ function SignIn({ locked, message, onPasscode }: { locked: boolean; message: str
   }
   return (
     <main lang="en" className="mx-auto flex w-full max-w-sm flex-col gap-4 px-4 py-20">
-      <h1 className="text-3xl font-semibold">Complaints</h1>
+      <h1 className="flex items-center gap-3 text-3xl font-semibold">
+        <Logo className="h-8 w-auto shrink-0" />
+        Complaints
+      </h1>
       {message && <p role="alert">{message}</p>}
       {locked ? (
         <form onSubmit={submit} className="flex gap-2">
@@ -103,7 +107,7 @@ function SignIn({ locked, message, onPasscode }: { locked: boolean; message: str
       ) : (
         !message && <p className="text-muted">Loading complaints</p>
       )}
-      <Link href="/" className="mt-4 text-sm text-muted underline underline-offset-4">
+      <Link href="/" className="mt-4 flex min-h-11 items-center self-start text-sm text-muted underline underline-offset-4">
         File a complaint by voice
       </Link>
     </main>
@@ -175,7 +179,10 @@ function Complaints({ tickets, updatedAt: now, stale, message, setMessage, showE
   return (
     <main lang="en" className="mx-auto flex w-full max-w-5xl flex-col gap-5 px-4 py-5 md:px-6 md:py-8">
       <header className="flex items-center justify-between gap-4">
-        <h1 className="text-3xl font-semibold">Complaints</h1>
+        <h1 className="flex items-center gap-3 text-3xl font-semibold">
+          <Logo className="h-8 w-auto shrink-0" />
+          Complaints
+        </h1>
         <Link href="/" className="flex min-h-11 items-center text-sm text-muted underline underline-offset-4">
           Voice app
         </Link>
@@ -316,14 +323,14 @@ function Complaint({ ticket: t, now, open, saving, notify, onToggle, onNotify, o
                 href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent([place, t.fields.pincode].filter(Boolean).join(" "))}`}
                 target="_blank"
                 rel="noreferrer"
-                className="underline underline-offset-4"
+                className="-my-2.5 inline-block py-2.5 underline underline-offset-4"
               >
                 {[place, t.fields.pincode].filter(Boolean).join(" ")}
               </a>
             </Detail>
             {t.phone && (
               <Detail label="Mobile number" icon={Phone}>
-                <a href={`tel:+91${t.phone}`} className="tabular-nums underline underline-offset-4">
+                <a href={`tel:+91${t.phone}`} className="-my-2.5 inline-block py-2.5 tabular-nums underline underline-offset-4">
                   {t.phone.replace(/^(\d{5})(\d{5})$/, "$1 $2")}
                 </a>
               </Detail>

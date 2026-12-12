@@ -40,7 +40,7 @@ export function Receipt({ answer, say }: { answer: Answer; say: Say }) {
           </p>
         )}
         {ticket && (
-          <p className="absolute top-3 right-4 animate-stamp rounded-md border-[3px] border-stamp bg-receipt/85 px-3 py-1 text-center text-2xl leading-none font-semibold text-stamp">
+          <p className="absolute top-3 right-4 animate-stamp rounded-md border-[3px] border-stamp bg-receipt/85 px-3 py-1 text-center text-2xl leading-none font-semibold text-stamp max-[360px]:right-2 max-[360px]:px-2 max-[360px]:text-xl">
             {say("दर्ज", "Filed")}
             <span className="mt-1 block text-xs font-medium tabular-nums">
               {new Date().toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}
