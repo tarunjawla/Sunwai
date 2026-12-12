@@ -9,7 +9,7 @@ export interface TurnSound {
 // Far below a quiet room through any working mic, so this means a dead or muted one.
 const NO_SOUND = 0.001;
 // Even a short "haan" lasts about 200 ms.
-const MIN_VOICE_MS = 100;
+export const MIN_VOICE_MS = 100;
 
 /**
  * Decides if a transcript can be trusted.

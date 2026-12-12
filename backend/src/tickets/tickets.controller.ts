@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
 import { IsBoolean, IsIn, IsOptional } from 'class-validator';
 import { TicketsService } from './tickets.service.js';
 import { PasscodeGuard } from './passcode.guard.js';
@@ -35,5 +35,10 @@ export class TicketsController {
   @Patch(':id/status')
   updateStatus(@Param('id') id: string, @Body() dto: UpdateStatusDto) {
     return this.tickets.updateStatus(id, dto.status, dto.notify ?? true);
+  }
+
+  @Post(':id/message')
+  resendMessage(@Param('id') id: string) {
+    return this.tickets.resendMessage(id);
   }
 }

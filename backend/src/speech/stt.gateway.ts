@@ -63,6 +63,7 @@ export class SttGateway implements OnGatewayConnection {
 
     const upstream = new WebSocket(`${SARVAM_REALTIME_URL}?${query}`, {
       headers: { 'api-subscription-key': this.sarvam.apiKey },
+      handshakeTimeout: 5_000, // the browser then sends the recording instead
     });
     const pending: string[] = [];
     const sendUpstream = (msg: object) => {

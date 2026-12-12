@@ -9,15 +9,22 @@ const fields: DomainFields = {
 const yes = { fields, stage: 'confirmed', reply: 'It is registered.', reply_language: 'en-IN' };
 
 function setup(convo: object = {}) {
-  const row = { id: 'c1', turns: [], fields, stage: 'confirming', language: 'en-IN', ticketId: null, save: vi.fn(), ...convo };
+  const row = { id: 'c1', turns: [], fields, stage: 'confirming', language: 'en-IN', ticketId: null, updatedAt: new Date(), ...convo, update: vi.fn() };
+  row.update.mockImplementation(async (changes: object) => Object.assign(row, changes));
   const llm = { runTurn: vi.fn().mockResolvedValue(yes) };
   const tickets = {
     create: vi.fn(async (f: DomainFields) => ({ id: 't-new', reference: 'SUN-222222', fields: f })),
     get: vi.fn(async () => ({ id: 't-old', reference: 'SUN-111111', fields })),
   };
   const sarvam = { synthesizeSentences: vi.fn().mockResolvedValue([Buffer.from('a')]), ttsMimeType: 'audio/mpeg' };
-  const service = new AssistantService({ findByPk: async () => row } as never, llm as never, sarvam as never, tickets as never);
-  return { row, llm, tickets, sarvam, say: (text: string) => service.turn('c1', text) };
+  const receipts = new Map<string, object>();
+  const receiptModel = {
+    findByPk: async (id: string) => receipts.get(id) ?? null,
+    create: async (r: { turnId: string }) => receipts.set(r.turnId, r),
+  };
+  const sequelize = { transaction: (work: (t: object) => unknown) => work({}) };
+  const service = new AssistantService({ findByPk: async () => row, sequelize } as never, receiptModel as never, llm as never, sarvam as never, tickets as never);
+  return { row, llm, tickets, sarvam, service, say: (text: string, turnId?: string) => service.turn('c1', text, true, turnId) };
 }
 
 describe('AssistantService', () => {
@@ -71,5 +78,32 @@ describe('AssistantService', () => {
     const t = setup({ stage: 'confirmed', ticketId: 't-old' });
     expect((await t.say('thank you')).ticket).toBeNull();
     expect(t.tickets.create).not.toHaveBeenCalled();
+  });
+
+  it('gives the same answer, and files nothing new, when a lost reply is asked for again', async () => {
+    const t = setup();
+    const first = await t.say('yes', 'turn-1');
+    const again = await t.say('yes', 'turn-1');
+    expect(again).toMatchObject({ ticket: first.ticket, reply: first.reply, audio: first.audio });
+    expect(t.llm.runTurn).toHaveBeenCalledOnce();
+    expect(t.tickets.create).toHaveBeenCalledOnce();
+  });
+
+  it('files once when two yeses arrive at the same moment', async () => {
+    const t = setup();
+    const answers = await Promise.all([t.say('yes', 'turn-1'), t.say('yes', 'turn-2')]);
+    expect(t.tickets.create).toHaveBeenCalledOnce();
+    expect(answers.map((a) => a.ticket?.reference)).toEqual(['SUN-222222', undefined]);
+  });
+
+  it('gives a refreshed page the conversation back, but not an old one', async () => {
+    const turns = [{ role: 'assistant', text: 'Your number is {phone}. Is that correct?' }];
+    const t = setup({ turns });
+    const back = await t.service.resume('c1');
+    expect(back).toMatchObject({ stage: 'confirming', fields, ticket: null });
+    expect(back.turns[0].text).toContain('nine eight seven six five, four three two one zero');
+
+    const old = setup({ updatedAt: new Date(Date.now() - 31 * 60_000) });
+    await expect(old.service.resume('c1')).rejects.toThrow('not found');
   });
 });

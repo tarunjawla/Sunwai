@@ -5,20 +5,41 @@ export const WS_URL = API_URL.replace(/^http/, "ws") + "/ws/stt";
 
 export type Stage = "collecting" | "confirming" | "confirmed" | "cancelled";
 
-export interface TurnResponse {
+/** Where a conversation stands. */
+export interface Answer {
   conversationId: string;
   stage: Stage;
   fields: Record<string, string | null>;
-  reply: string;
   replyLanguage: string;
+  ticket: { id: string; reference: string } | null;
+}
+
+export interface TurnResponse extends Answer {
+  reply: string;
   /** Base64 audio clips, one per sentence, to play in order. */
   audio: string[];
   audioMimeType: string;
-  ticket: { id: string; reference: string } | null;
   timings: { llmMs: number; ttsMs: number };
 }
 
 export type TicketStatus = "open" | "in_progress" | "resolved" | "rejected";
+
+/** Something that happened after filing. "message" is an SMS or WhatsApp to the citizen. */
+export interface TicketEvent {
+  id: string;
+  kind: "status" | "message";
+  status: TicketStatus;
+  channel: string | null;
+  ok: boolean | null;
+  detail: string | null;
+  createdAt: string;
+}
+
+export interface Notification {
+  channel: string;
+  ok: boolean;
+  detail?: string;
+}
 
 export interface Ticket {
   id: string;
@@ -28,6 +49,7 @@ export interface Ticket {
   language: string | null;
   status: TicketStatus;
   createdAt: string;
+  events: TicketEvent[];
 }
 
 export class ApiError extends Error {
@@ -44,29 +66,88 @@ const PASSCODE_KEY = "dashboard-passcode";
 export const savePasscode = (passcode: string) => sessionStorage.setItem(PASSCODE_KEY, passcode);
 const passcodeHeader = () => ({ "X-Dashboard-Passcode": sessionStorage.getItem(PASSCODE_KEY) ?? "" });
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_URL}/api${path}`, {
-    ...init,
-    headers: { "Content-Type": "application/json", ...init?.headers },
-  });
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({}));
-    throw new ApiError(body.message ?? `Request failed (${res.status})`, res.status);
+const NO_CONNECTION = "इंटरनेट नहीं चल रहा। आपकी बात सुरक्षित है। · No connection. What you said is saved";
+const TOO_SLOW = "जवाब आने में देर हो रही है। · This is taking too long";
+const SERVER_DOWN = "सेवा अभी बंद है, थोड़ी देर में फिर कोशिश करें। · The service is down, try again in a moment";
+
+interface Options extends RequestInit {
+  timeoutMs?: number;
+  /** Try again after a dropped connection. Only for requests that are safe to send twice. */
+  repeatable?: boolean;
+}
+
+const RETRY_PAUSES_MS = [700, 2000];
+
+async function request<T>(path: string, { timeoutMs = 15_000, repeatable, ...init }: Options = {}): Promise<T> {
+  for (let tries = 0; ; tries++) {
+    try {
+      return await once<T>(path, init, timeoutMs);
+    } catch (err) {
+      const dropped = err instanceof ApiError && (err.status === 0 || err.status === 502 || err.status === 504);
+      if (!dropped || !repeatable || !navigator.onLine || tries === RETRY_PAUSES_MS.length) throw err;
+      await new Promise((resolve) => setTimeout(resolve, RETRY_PAUSES_MS[tries]));
+    }
   }
-  return res.json() as Promise<T>;
+}
+
+/** Every failure is an ApiError with a message people can read. Status 0 means no answer arrived. */
+async function once<T>(path: string, init: RequestInit, timeoutMs: number): Promise<T> {
+  const json = typeof init.body === "string" ? { "Content-Type": "application/json" } : undefined;
+  let res: Response;
+  try {
+    res = await fetch(`${API_URL}/api${path}`, {
+      ...init,
+      headers: { ...json, ...init.headers },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (res.ok) return (await res.json()) as T;
+  } catch (err) {
+    if ((err as Error).name === "TimeoutError") throw new ApiError(TOO_SLOW, 408);
+    throw new ApiError(NO_CONNECTION, 0);
+  }
+  if (res.status >= 500 && res.status !== 503) throw new ApiError(SERVER_DOWN, res.status);
+  const body = await res.json().catch(() => ({}));
+  throw new ApiError(body.message ?? `Request failed (${res.status})`, res.status);
 }
 
 export const api = {
-  turn: (text: string, conversationId?: string) =>
+  /** Safe to send twice: the server answers a repeated turnId with the same answer. */
+  turn: (text: string, turnId: string, conversationId?: string) =>
     request<TurnResponse>("/assistant/turn", {
       method: "POST",
-      body: JSON.stringify({ text, conversationId }),
+      body: JSON.stringify({ text, turnId, conversationId }),
+      timeoutMs: 25_000,
+      repeatable: true,
     }),
-  fillers: () => request<{ clips: string[]; mimeType: string }>("/speech/fillers"),
+  resume: (conversationId: string) =>
+    request<Answer & { turns: { role: "user" | "assistant"; text: string }[] }>(
+      `/assistant/conversations/${conversationId}`,
+      { repeatable: true },
+    ),
+  /** For when live transcription isn't available: the whole recording at once. */
+  transcribe: (recording: Blob) => {
+    const body = new FormData();
+    body.append("file", recording, "speech.wav");
+    return request<{ transcript: string }>("/speech/transcribe", {
+      method: "POST",
+      body,
+      timeoutMs: 35_000,
+      repeatable: true,
+    });
+  },
+  fillers: () => request<{ clips: string[]; mimeType: string }>("/speech/fillers", { repeatable: true }),
   tickets: () => request<Ticket[]>("/tickets", { headers: passcodeHeader() }),
   updateStatus: (id: string, status: TicketStatus, notify: boolean) =>
-    request<{ ticket: Ticket; notification: { channel: string; ok: boolean; detail?: string } | null }>(
-      `/tickets/${id}/status`,
-      { method: "PATCH", headers: passcodeHeader(), body: JSON.stringify({ status, notify }) },
-    ),
+    request<{ ticket: Ticket; notification: Notification | null }>(`/tickets/${id}/status`, {
+      method: "PATCH",
+      headers: passcodeHeader(),
+      body: JSON.stringify({ status, notify }),
+      timeoutMs: 40_000, // waits for the SMS service
+    }),
+  resendMessage: (id: string) =>
+    request<{ ticket: Ticket; notification: Notification | null }>(`/tickets/${id}/message`, {
+      method: "POST",
+      headers: passcodeHeader(),
+      timeoutMs: 40_000,
+    }),
 };

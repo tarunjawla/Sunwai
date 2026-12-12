@@ -1,17 +1,19 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { WS_URL } from "./api";
-import { judgeTurn } from "./heardSpeech";
+import { api, WS_URL } from "./api";
+import { judgeTurn, MIN_VOICE_MS } from "./heardSpeech";
+import { pcmToWav } from "./wav";
 
 export type MicState = "idle" | "connecting" | "listening" | "finishing";
 
 /**
  * Tap-to-talk live transcription.
  *
- * start():  opens the mic and a socket to the backend, streams 16 kHz PCM.
+ * start():  opens the mic, and streams 16 kHz PCM to the backend over a socket.
  * stop():   tells the server the user finished; resolves with the final text,
- *           or "" (and sets `error`) if the mic didn't pick up any speech.
+ *           or "" (and sets `error`) if there is nothing to send.
+ * resend(): like stop(), for a recording that couldn't be sent (`unsent`).
  * cancel(): stops listening and throws the text away.
  *
  * onSilence is called once per turn when the user has spoken and then gone
@@ -19,10 +21,15 @@ export type MicState = "idle" | "connecting" | "listening" | "finishing";
  * The caller then calls stop() exactly as a tap would.
  *
  * The socket stays open between turns; the mic is released after each one.
+ *
+ * Each turn is also recorded here. If the socket is slow, drops or never opens,
+ * the recording is sent in one piece instead, so nobody has to repeat themselves.
  */
 const SILENCE_MS = 1500;
 const NO_SPEECH_MS = 8000;
 const MAX_TURN_MS = 20000;
+const SOCKET_OPEN_MS = 5000;
+const FINAL_TEXT_MS = 4000;
 
 // One level reading covers 128 samples, about 2.7 ms at 48 kHz.
 const BLOCK_SAMPLES = 128;
@@ -34,13 +41,18 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
   const [partial, setPartial] = useState("");
   const [level, setLevel] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [unsent, setUnsent] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const ctxRef = useRef<AudioContext | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const micName = useRef("");
   const sendingRef = useRef(false);
-  const finalResolver = useRef<((text: string) => void) | null>(null);
+  const recording = useRef<ArrayBuffer[]>([]);
+  // The socket carrying this turn, or null while (or if) there is none.
+  const live = useRef<WebSocket | null>(null);
+  const turnNumber = useRef(0);
+  const finalResolver = useRef<((text: string | null) => void) | null>(null);
   const finalText = useRef("");
   const nodeRef = useRef<AudioWorkletNode | null>(null);
   const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
@@ -93,8 +105,16 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
     const ws = new WebSocket(`${WS_URL}?lang=${encodeURIComponent(lang)}`);
     ws.binaryType = "arraybuffer";
     await new Promise<void>((resolve, reject) => {
-      ws.onopen = () => resolve();
-      ws.onerror = () => reject(new Error("Could not reach the speech server"));
+      const giveUp = () => {
+        ws.close();
+        reject(new Error("Could not reach the speech server"));
+      };
+      const timer = setTimeout(giveUp, SOCKET_OPEN_MS);
+      ws.onerror = giveUp;
+      ws.onopen = () => {
+        clearTimeout(timer);
+        resolve();
+      };
     });
     // Don't flash words the speech service made up out of silence.
     const showPartial = (text: string) => {
@@ -111,11 +131,14 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
         finalResolver.current?.(finalText.current);
         finalResolver.current = null;
       }
-      if (msg.type === "error") setError(msg.message ?? "Speech error");
+      if (msg.type === "error") ws.close(); // the recording is used instead
     };
     ws.onclose = () => {
-      wsRef.current = null;
-      setState("idle");
+      if (wsRef.current === ws) wsRef.current = null;
+      if (live.current !== ws) return;
+      live.current = null;
+      finalResolver.current?.(null);
+      finalResolver.current = null;
     };
     wsRef.current = ws;
     return ws;
@@ -130,7 +153,7 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
    * start one from a tap, and the mic is reopened later without one when the
    * app starts listening by itself after a reply.
    */
-  const openMic = useCallback(async (ws: WebSocket) => {
+  const openMic = useCallback(async () => {
     if (!ctxRef.current) {
       const ctx = new AudioContext();
       ctxRef.current = ctx;
@@ -141,13 +164,17 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
     const node = nodeRef.current!;
     node.port.onmessage = (ev) => {
       if (ev.data instanceof ArrayBuffer) {
-        if (sendingRef.current && ws.readyState === WebSocket.OPEN) ws.send(ev.data);
+        if (!sendingRef.current) return;
+        recording.current.push(ev.data);
+        if (live.current?.readyState === WebSocket.OPEN) live.current.send(ev.data);
       } else if (typeof ev.data?.level === "number") {
         setLevel(ev.data.level);
         checkSilence(ev.data.level);
       }
     };
-    await ctx.resume();
+    // Without a tap (after a refresh) this can wait forever, so don't.
+    await Promise.race([ctx.resume(), new Promise((resolve) => setTimeout(resolve, 2000))]);
+    if (ctx.state !== "running") throw new Error("माइक दबाकर बोलें। · Tap the mic to speak");
 
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
@@ -180,53 +207,100 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
     setLevel(0);
   }, []);
 
+  /** Joins the turn once the socket is open, sending what was said in the meantime. */
+  const goLive = useCallback(async () => {
+    const turn = turnNumber.current;
+    const ws = await ensureSocket().catch(() => null);
+    if (!ws || turn !== turnNumber.current || !sendingRef.current) return;
+    ws.send(JSON.stringify({ type: "start" }));
+    recording.current.forEach((chunk) => ws.send(chunk));
+    live.current = ws;
+  }, [ensureSocket]);
+
   const start = useCallback(async () => {
     setError(null);
     setPartial("");
+    setUnsent(false);
     finalText.current = "";
+    recording.current = [];
+    live.current = null;
+    turnNumber.current++;
     setState("connecting");
     try {
-      const ws = await ensureSocket();
-      await openMic(ws);
-      ws.send(JSON.stringify({ type: "start" }));
+      await openMic();
       resetVad();
       sendingRef.current = true;
       setState("listening");
+      void goLive();
     } catch (err) {
       releaseMic();
-      setError(err instanceof Error ? err.message : "Microphone unavailable");
+      setError(
+        (err as Error).name === "NotAllowedError"
+          ? "माइक की अनुमति दें, या नीचे लिखें। · Allow the microphone, or type below"
+          : err instanceof Error ? err.message : "Microphone unavailable",
+      );
       setState("idle");
     }
-  }, [ensureSocket, openMic, releaseMic]);
+  }, [goLive, openMic, releaseMic]);
 
-  const stop = useCallback((): Promise<string> => {
+  /** Sends the whole recording. If that fails it is kept, for resend(). */
+  const sendRecording = useCallback(async (): Promise<string> => {
+    setState("finishing");
+    setError(null);
+    try {
+      const { transcript } = await api.transcribe(pcmToWav(recording.current));
+      setUnsent(false);
+      return checkHeard(transcript);
+    } catch (err) {
+      setUnsent(true);
+      setError((err as Error).message);
+      return "";
+    } finally {
+      setState("idle");
+    }
+  }, [checkHeard]);
+
+  const stop = useCallback(async (): Promise<string> => {
     vad.current.fired = true;
     sendingRef.current = false;
     releaseMic();
-    setState("finishing");
-    return new Promise((resolve) => {
-      // If no final transcript arrives (e.g. silence), give up after 4 s.
-      const timeout = setTimeout(() => {
-        finalResolver.current = null;
+    const ws = live.current;
+    if (ws?.readyState === WebSocket.OPEN) {
+      setState("finishing");
+      const text = await new Promise<string | null>((resolve) => {
+        const timer = setTimeout(() => finalResolver.current?.(null), FINAL_TEXT_MS);
+        finalResolver.current = (t) => {
+          clearTimeout(timer);
+          finalResolver.current = null;
+          resolve(t);
+        };
+        ws.send(JSON.stringify({ type: "stop" }));
+      });
+      live.current = null;
+      if (text !== null) {
         setState("idle");
-        resolve(checkHeard(finalText.current));
-      }, 4000);
-      finalResolver.current = (text) => {
-        clearTimeout(timeout);
-        setState("idle");
-        resolve(checkHeard(text));
-      };
-      wsRef.current?.send(JSON.stringify({ type: "stop" }));
-    });
-  }, [releaseMic, checkHeard]);
+        return checkHeard(text);
+      }
+      ws.close(); // not answering: the next turn opens a new one
+    }
+    // Nobody spoke, so there is nothing worth uploading.
+    if (vad.current.voiceMs < MIN_VOICE_MS) {
+      setState("idle");
+      return checkHeard("");
+    }
+    return sendRecording();
+  }, [releaseMic, checkHeard, sendRecording]);
 
   const cancel = useCallback(() => {
+    setError(null);
+    setUnsent(false);
     if (!sendingRef.current) return;
     vad.current.fired = true;
     sendingRef.current = false;
     releaseMic();
-    finalResolver.current = null;
-    wsRef.current?.send(JSON.stringify({ type: "stop" }));
+    // Its text must not end up in the next turn, so the next turn gets a new socket.
+    live.current?.close();
+    live.current = null;
     setPartial("");
     setState("idle");
   }, [releaseMic]);
@@ -240,5 +314,5 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
     [releaseMic],
   );
 
-  return { state, partial, level, error, start, stop, cancel };
+  return { state, partial, level, error, unsent, start, stop, resend: sendRecording, cancel };
 }
