@@ -5,6 +5,7 @@ import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { z } from 'zod';
 import { DOMAIN, FieldsSchema, REQUIRED_FIELDS, type DomainFields } from './domain.js';
 import type { Stage, Turn } from './conversation.model.js';
+import { SAY_AGAIN, langOf } from './filing-checks.js';
 
 const TurnResultSchema = z.object({
   fields: FieldsSchema.describe('All details known so far, merging earlier turns with this one'),
@@ -59,7 +60,13 @@ export class LlmService {
 
   constructor(config: ConfigService) {
     this.hasKey = Boolean(config.get<string>('ANTHROPIC_API_KEY'));
-    this.client = new Anthropic({ apiKey: config.get<string>('ANTHROPIC_API_KEY') });
+    // A turn normally takes 2-5 s. The SDK would wait 10 minutes for a stalled one;
+    // the caller retries instead (see AssistantService).
+    this.client = new Anthropic({
+      apiKey: config.get<string>('ANTHROPIC_API_KEY'),
+      timeout: 8_000,
+      maxRetries: 0,
+    });
     // Sonnet 5.5 with thinking off was the best trade-off in testing: ~1 s faster than
     // Opus 5.5 at low effort with the same accuracy. Haiku 5.5 with thinking off was
     // faster still but misheard phone numbers, so don't use it for this.
@@ -78,6 +85,7 @@ export class LlmService {
     known: Partial<DomainFields>,
     stage: Stage,
     userText: string,
+    language: string | null = null,
   ): Promise<TurnResult> {
     if (!this.hasKey) {
       throw new ServiceUnavailableException('AI key not set (ANTHROPIC_API_KEY)');
@@ -110,8 +118,8 @@ export class LlmService {
       return {
         fields: { ...FieldsSchema.parse(emptyFields()), ...known } as DomainFields,
         stage,
-        reply: 'Maaf kijiye, main samajh nahi paayi. Kya aap phir se bata sakte hain?',
-        reply_language: 'hi-IN',
+        reply: SAY_AGAIN[langOf(language)],
+        reply_language: langOf(language) === 'en' ? 'en-IN' : 'hi-IN',
       };
     }
     return response.parsed_output;

@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { normalizeIndianMobile } from '../common/phone.js';
 
 export interface NotifyResult {
   channel: 'sms' | 'whatsapp' | 'none';
@@ -68,10 +69,4 @@ export class NotifyService {
     const body = await res.text();
     return { channel: 'whatsapp', ok: res.ok, detail: body.slice(0, 300) };
   }
-}
-
-/** Returns the 10-digit number, or null. Accepts +91, 0 and spaces/dashes. */
-export function normalizeIndianMobile(input: string): string | null {
-  const digits = input.replace(/\D/g, '').replace(/^(91|0)(?=\d{10}$)/, '');
-  return /^[6-9]\d{9}$/.test(digits) ? digits : null;
 }

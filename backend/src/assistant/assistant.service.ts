@@ -1,7 +1,9 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
 import { Conversation } from './conversation.model.js';
-import { LlmService } from './llm.service.js';
+import { LlmService, type TurnResult } from './llm.service.js';
+import { SAY_AGAIN, checkTurn, langOf } from './filing-checks.js';
+import { retryOnce } from '../common/retry.js';
 import { SarvamService } from '../speech/sarvam.service.js';
 import { TicketsService } from '../tickets/tickets.service.js';
 import type { DomainFields } from './domain.js';
@@ -38,7 +40,8 @@ export class AssistantService {
     if (!convo) throw new NotFoundException('Conversation not found');
 
     const t0 = Date.now();
-    const result = await this.llm.runTurn(convo.turns, convo.fields, convo.stage, text);
+    const stageBefore = convo.stage;
+    const result = checkTurn(convo, await this.understand(convo, text));
     const llmMs = Date.now() - t0;
 
     convo.turns = [...convo.turns, { role: 'user', text }, { role: 'assistant', text: result.reply }];
@@ -47,10 +50,16 @@ export class AssistantService {
     convo.language = result.reply_language;
 
     let ticket: TurnResponse['ticket'] = null;
-    if (result.stage === 'confirmed' && !convo.ticketId) {
-      const created = await this.tickets.create(result.fields, result.reply_language, convo.id);
-      convo.ticketId = created.id;
-      ticket = { id: created.id, reference: created.reference };
+    if (stageBefore === 'confirming' && result.stage === 'confirmed') {
+      // Someone can report a second problem in the same conversation. Saying yes
+      // twice to the same one must not file it twice.
+      const filed = convo.ticketId ? await this.tickets.get(convo.ticketId) : null;
+      const saved =
+        filed && sameComplaint(filed.fields, result.fields)
+          ? filed
+          : await this.tickets.create(result.fields, result.reply_language, convo.id);
+      convo.ticketId = saved.id;
+      ticket = { id: saved.id, reference: saved.reference };
     }
     await convo.save();
 
@@ -87,6 +96,29 @@ export class AssistantService {
       timings: { llmMs, ttsMs: Date.now() - t1 },
     };
   }
+
+  /** Asks the AI what was meant. If it fails twice, asks the user to repeat and changes nothing else. */
+  private async understand(convo: Conversation, text: string): Promise<TurnResult> {
+    try {
+      return await retryOnce(() =>
+        this.llm.runTurn(convo.turns, convo.fields, convo.stage, text, convo.language),
+      );
+    } catch (err) {
+      if (err instanceof ServiceUnavailableException) throw err; // no key: a setup problem, say so
+      this.logger.error(`AI failed twice: ${(err as Error).message}`);
+      const lang = langOf(convo.language);
+      return {
+        fields: convo.fields as DomainFields,
+        stage: convo.stage,
+        reply: SAY_AGAIN[lang],
+        reply_language: lang === 'en' ? 'en-IN' : 'hi-IN',
+      };
+    }
+  }
+}
+
+function sameComplaint(a: DomainFields, b: DomainFields): boolean {
+  return (['category', 'description', 'location', 'city', 'phone'] as const).every((k) => a[k] === b[k]);
 }
 
 const DIGIT_WORDS: Record<'hi' | 'en', string[]> = {
