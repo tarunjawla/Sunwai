@@ -5,8 +5,13 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { retryOnce } from '../common/retry.js';
 
 const SARVAM_BASE = 'https://api.sarvam.ai';
+
+/** Give up on a stalled call, so it can be tried again while the user is still waiting. */
+const STT_TIMEOUT_MS = 15_000;
+const TTS_TIMEOUT_MS = 8_000;
 
 export interface TranscribeResult {
   transcript: string;
@@ -63,6 +68,7 @@ export class SarvamService {
       method: 'POST',
       headers: { 'api-subscription-key': this.apiKey },
       body: form,
+      signal: AbortSignal.timeout(STT_TIMEOUT_MS),
     });
     if (!res.ok) {
       throw new BadGatewayException(
@@ -95,6 +101,7 @@ export class SarvamService {
         speech_sample_rate: 16000,
         output_audio_codec: 'mp3',
       }),
+      signal: AbortSignal.timeout(TTS_TIMEOUT_MS),
     });
     if (!res.ok) {
       throw new BadGatewayException(
@@ -115,7 +122,9 @@ export class SarvamService {
     languageCode = 'hi-IN',
   ): Promise<Buffer[]> {
     return Promise.all(
-      splitSentences(text).map((s) => this.synthesize(s, languageCode)),
+      splitSentences(text).map((s) =>
+        retryOnce(() => this.synthesize(s, languageCode)),
+      ),
     );
   }
 }

@@ -11,6 +11,7 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import { IsOptional, IsString, MaxLength } from 'class-validator';
 import { PER_IP, rateLimit } from '../common/rate-limit.js';
+import { retryOnce } from '../common/retry.js';
 import { SarvamService } from './sarvam.service.js';
 import { DOMAIN } from '../assistant/domain.js';
 
@@ -34,7 +35,9 @@ export class SpeechController {
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 10 * 1024 * 1024 } }))
   async transcribe(@UploadedFile() file?: Express.Multer.File) {
     if (!file) throw new BadRequestException('Send the recording as multipart field "file"');
-    return this.sarvam.transcribe(file.buffer, file.originalname || 'audio.webm', 'codemix', DOMAIN.keyterms);
+    return retryOnce(() =>
+      this.sarvam.transcribe(file.buffer, file.originalname || 'audio.webm', 'codemix', DOMAIN.keyterms),
+    );
   }
 
   private fillers?: Promise<string[]>;
