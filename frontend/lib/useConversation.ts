@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, type Answer, type Speech } from "./api";
+import { languageOf, momentOf, PHRASES, pickOther, recordingOf, type Moment } from "./phrases";
+import type { Lang } from "./language";
 import { useLiveTranscription } from "./useLiveTranscription";
 import { usePlayer } from "./usePlayer";
 
@@ -53,16 +55,30 @@ export function useConversation() {
   const [holding, setHolding] = useState(false);
   const visit = useRef(0); // goes up with every "New complaint"
 
-  // Short "one second…" clips played while the AI thinks, so there's no dead air.
-  const fillers = useRef<{ clips: string[]; mimeType: string } | null>(null);
+  // Short phrases said while the AI thinks, so there's no dead air. Fetched
+  // ahead, because one that arrives late would only delay the reply.
+  const recordings = useRef(new Map<string, string>());
+  const [phrase, setPhrase] = useState<string | null>(null);
+  const lastPhrase = useRef<string | null>(null);
   useEffect(() => {
-    api.fillers().then((f) => (fillers.current = f)).catch(() => {});
+    for (const moment of Object.keys(PHRASES) as Moment[])
+      for (const lang of ["hi", "en"] as Lang[])
+        for (const text of PHRASES[moment][lang]) {
+          const file = recordingOf(lang, moment, text);
+          fetchBase64(file).then((clip) => recordings.current.set(file, clip)).catch(() => {});
+        }
   }, []);
 
-  function playFiller() {
+  /** Says something that fits what was just asked and answered. */
+  function acknowledge(said: string) {
     player.stop();
-    const f = fillers.current;
-    if (f?.clips.length) player.play([f.clips[Math.floor(Math.random() * f.clips.length)]], f.mimeType);
+    const lang = last ? (last.replyLanguage.startsWith("en") ? "en" : "hi") : languageOf(said);
+    const moment = momentOf(last, reply, said);
+    const text = pickOther(PHRASES[moment][lang], lastPhrase.current);
+    lastPhrase.current = text;
+    setPhrase(text);
+    const clip = recordings.current.get(recordingOf(lang, moment, text));
+    if (clip) player.play([clip], "audio/mpeg");
   }
 
   function setUnanswered(turn: Turn | null) {
@@ -79,7 +95,7 @@ export function useConversation() {
 
   async function ask(turn: Turn) {
     setUnanswered(turn);
-    playFiller();
+    acknowledge(turn.text);
     setThinking(true);
     setFailed(false);
     setError(null);
@@ -103,6 +119,7 @@ export function useConversation() {
       setError(err instanceof Error ? err.message : "Something went wrong");
     } finally {
       setThinking(false);
+      setPhrase(null);
     }
   }
 
@@ -265,6 +282,8 @@ export function useConversation() {
     reply,
     /** What the person is saying, or said last. */
     heard: phase === "listening" || mic.state === "finishing" ? mic.partial : heard,
+    /** What is being said while the AI works out a reply. */
+    phrase,
     level: mic.level,
     error: error ?? mic.error,
     canRetry: phase === "idle" && (failed || mic.unsent),
@@ -296,6 +315,14 @@ export function useConversation() {
       void mic.start();
     },
   };
+}
+
+async function fetchBase64(url: string): Promise<string> {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`${url}: ${res.status}`);
+  let binary = "";
+  for (const byte of new Uint8Array(await res.arrayBuffer())) binary += String.fromCharCode(byte);
+  return btoa(binary);
 }
 
 /** crypto.randomUUID is missing on plain-http pages, such as a phone opening a laptop's dev server. */

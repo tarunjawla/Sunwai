@@ -2,7 +2,6 @@ import {
   BadRequestException,
   Body,
   Controller,
-  Get,
   Post,
   UploadedFile,
   UseGuards,
@@ -38,20 +37,6 @@ export class SpeechController {
     return retryOnce(() =>
       this.sarvam.transcribe(file.buffer, file.originalname || 'audio.webm', 'codemix', DOMAIN.keyterms),
     );
-  }
-
-  private fillers?: Promise<string[]>;
-
-  /** Short "one second…" clips, synthesized once and cached for the life of the server. */
-  @Get('fillers')
-  async getFillers() {
-    this.fillers ??= Promise.all(
-      DOMAIN.fillers.map(async (t) => (await this.sarvam.synthesize(t)).toString('base64')),
-    ).catch((err: unknown) => {
-      this.fillers = undefined; // retry on the next request
-      throw err;
-    });
-    return { clips: await this.fillers, mimeType: this.sarvam.ttsMimeType };
   }
 
   @Post('speak')
