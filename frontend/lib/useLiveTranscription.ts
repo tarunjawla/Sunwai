@@ -19,6 +19,7 @@ export type MicState = "idle" | "connecting" | "listening" | "finishing";
  * onSilence is called once per turn when the user has spoken and then gone
  * quiet for SILENCE_MS, or never started speaking, or talked for MAX_TURN_MS.
  * The caller then calls stop() exactly as a tap would.
+ * While hold(true) is on, only MAX_HOLD_MS ends the turn: letting go does.
  *
  * The socket stays open between turns; the mic is released after each one.
  *
@@ -28,6 +29,8 @@ export type MicState = "idle" | "connecting" | "listening" | "finishing";
 const SILENCE_MS = 1500;
 const NO_SPEECH_MS = 8000;
 const MAX_TURN_MS = 20000;
+// Under the 30 seconds the speech service takes as one recording.
+const MAX_HOLD_MS = 28000;
 // How often the voice bars move. The mic reports hundreds of levels a second.
 const LEVEL_EVERY_MS = 60;
 const SOCKET_OPEN_MS = 5000;
@@ -52,6 +55,7 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
   /** How the last turn went; see judgeTurn. */
   const verdictRef = useRef<ReturnType<typeof judgeTurn>>("ok");
   const sendingRef = useRef(false);
+  const holding = useRef(false);
   const recording = useRef<ArrayBuffer[]>([]);
   // The socket carrying this turn, or null while (or if) there is none.
   const live = useRef<WebSocket | null>(null);
@@ -105,7 +109,7 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
       v.loudRun = 0;
     }
     const quietFor = now - v.lastVoiceAt;
-    if ((v.heard && quietFor > SILENCE_MS) || (!v.heard && elapsed > NO_SPEECH_MS) || elapsed > MAX_TURN_MS) {
+    if (holding.current ? elapsed > MAX_HOLD_MS : (v.heard && quietFor > SILENCE_MS) || (!v.heard && elapsed > NO_SPEECH_MS) || elapsed > MAX_TURN_MS) {
       v.fired = true;
       onSilence.current?.();
     }
@@ -275,6 +279,7 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
   }, [checkHeard]);
 
   const stop = useCallback(async (): Promise<string> => {
+    holding.current = false;
     vad.current.fired = true;
     sendingRef.current = false;
     releaseMic();
@@ -308,6 +313,7 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
   const cancel = useCallback(() => {
     setError(null);
     setUnsent(false);
+    holding.current = false;
     if (!sendingRef.current) return;
     vad.current.fired = true;
     sendingRef.current = false;
@@ -330,5 +336,18 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
 
   const heardNobody = useCallback(() => verdictRef.current === "no-speech", []);
 
-  return { heardNobody, state, partial, level, error, unsent, start, stop, resend: sendRecording, cancel };
+  /** While on, a pause doesn't end the turn. Turning it off gives a silent user the full time to start. */
+  const hold = useCallback((on: boolean) => {
+    holding.current = on;
+    const v = vad.current;
+    const now = performance.now();
+    if (!on && !v.heard) v.startedAt = now;
+    if (!on) v.lastVoiceAt = now;
+  }, []);
+  /** Is the mic open, and has anyone spoken this turn? Read when a button is let go, between renders. */
+  const now = useCallback(() => ({ listening: sendingRef.current, spoken: vad.current.voiceMs >= MIN_VOICE_MS }), []);
+  /** Phones only start audio when a finger lifts, so the first press there can't record. */
+  const opened = useCallback(() => ctxRef.current !== null, []);
+
+  return { hold, now, opened, heardNobody, state, partial, level, error, unsent, start, stop, resend: sendRecording, cancel };
 }
