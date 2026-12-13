@@ -1,4 +1,4 @@
-import { checkTurn } from './filing-checks.js';
+import { checkTurn, numbersDisagree } from './filing-checks.js';
 import type { DomainFields } from './domain.js';
 import type { TurnResult } from './llm.service.js';
 
@@ -97,5 +97,16 @@ describe('checkTurn', () => {
       expect(checkTurn(readBackDone, t)).toBe(t);
     }
     expect(checkTurn({ stage: 'confirmed', fields: full }, turn()).stage).toBe('confirmed');
+  });
+
+  describe('two readings of a phone number', () => {
+    it('asks again only when both readings have a full number and they differ', () => {
+      expect(numbersDisagree('मेरा नंबर 98765 43210 है', '9876543210')).toBe(false);
+      expect(numbersDisagree('98765 43210', '98765 43270')).toBe(true);
+      expect(numbersDisagree('+91 98765 43210', '09876543210')).toBe(false);
+      expect(numbersDisagree('98765 43210', 'नौ आठ सात')).toBe(false);
+      expect(numbersDisagree('98765 43210', undefined)).toBe(false);
+      expect(numbersDisagree('हाँ सही है', '9876543210')).toBe(false);
+    });
   });
 });

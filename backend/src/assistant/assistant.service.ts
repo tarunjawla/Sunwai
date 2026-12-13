@@ -5,7 +5,7 @@ import type { Transaction } from 'sequelize';
 import { Conversation, type Turn } from './conversation.model.js';
 import { TurnReceipt } from './turn-receipt.model.js';
 import { LlmService, type TurnResult } from './llm.service.js';
-import { SAY_AGAIN, checkTurn, langOf } from './filing-checks.js';
+import { SAY_AGAIN, askNumberAgain, checkTurn, langOf, numbersDisagree } from './filing-checks.js';
 import { QueuePerKey } from '../common/queue-per-key.js';
 import { retryOnce } from '../common/retry.js';
 import { SarvamService } from '../speech/sarvam.service.js';
@@ -73,10 +73,11 @@ export class AssistantService {
    * the same moment can't both file the complaint. Sending a `turnId` again
    * returns the first answer.
    */
-  async turn(conversationId: string | undefined, text: string, speak = true, turnId?: string): Promise<TurnResponse> {
+  /** `heardAgain`: the same recording transcribed a second way, sent when the caller was asked for their number. */
+  async turn(conversationId: string | undefined, text: string, speak = true, turnId?: string, heardAgain?: string): Promise<TurnResponse> {
     const answer = await this.queue.run(conversationId ?? turnId ?? randomUUID(), async () => {
       const receipt = turnId ? await this.receipts.findByPk(turnId) : null;
-      return receipt ? (receipt.answer as Answer) : this.handle(conversationId, text, turnId);
+      return receipt ? (receipt.answer as Answer) : this.handle(conversationId, text, turnId, heardAgain);
     });
 
     const started = Date.now();
@@ -108,7 +109,7 @@ export class AssistantService {
     };
   }
 
-  private async handle(conversationId: string | undefined, text: string, turnId?: string): Promise<Answer> {
+  private async handle(conversationId: string | undefined, text: string, turnId?: string, heardAgain?: string): Promise<Answer> {
     const convo = conversationId
       ? await this.conversations.findByPk(conversationId)
       : await this.conversations.create({});
@@ -116,6 +117,11 @@ export class AssistantService {
 
     const status = await this.answerStatus(convo, text, turnId);
     if (status) return status;
+
+    if (numbersDisagree(text, heardAgain)) {
+      this.logger.warn('The two readings of a phone number differ: asking again');
+      return this.replyInCode(convo, text, askNumberAgain(convo.language), convo.language ?? 'hi-IN', turnId);
+    }
 
     const started = Date.now();
     const result = checkTurn(convo, await this.understand(convo, text));
@@ -267,6 +273,25 @@ export class AssistantService {
   /** Where a spoken place is, to open the map there. */
   findPlace(query: string) {
     return this.geocoder.search(query);
+  }
+
+  /** A reply worded by code, with no AI: the turn is saved and nothing else changes. */
+  private replyInCode(convo: Conversation, text: string, reply: string, language: string, turnId?: string): Promise<Answer> {
+    return this.conversations.sequelize!.transaction(async (transaction) => {
+      await convo.update({ turns: [...convo.turns, { role: 'user', text }, { role: 'assistant', text: reply }], language }, { transaction });
+      const answer: Answer = {
+        conversationId: convo.id,
+        stage: convo.stage,
+        fields: convo.fields,
+        reply,
+        replyLanguage: language,
+        ticket: null,
+        department: null,
+        timings: { llmMs: 0, ttsMs: 0 },
+      };
+      if (turnId) await this.receipts.create({ turnId, answer }, { transaction });
+      return answer;
+    });
   }
 
   private async recent(conversationId: string) {

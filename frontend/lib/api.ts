@@ -171,10 +171,10 @@ async function once<T>(path: string, init: RequestInit, timeoutMs: number): Prom
 
 export const api = {
   /** Safe to send twice: the server answers a repeated turnId with the same answer. */
-  turn: (text: string, turnId: string, conversationId?: string) =>
+  turn: (text: string, turnId: string, conversationId?: string, heardAgain?: string) =>
     request<TurnResponse>("/assistant/turn", {
       method: "POST",
-      body: JSON.stringify({ text, turnId, conversationId }),
+      body: JSON.stringify({ text, turnId, conversationId, heardAgain }),
       timeoutMs: 25_000,
       repeatable: true,
     }),
@@ -184,9 +184,11 @@ export const api = {
       { repeatable: true },
     ),
   /** For when live transcription isn't available: the whole recording at once. */
-  transcribe: (recording: Blob) => {
+  /** `transcribe` mode gives a second, independent reading, used to double-check phone numbers. */
+  transcribe: (recording: Blob, mode: "codemix" | "transcribe" = "codemix") => {
     const body = new FormData();
     body.append("file", recording, "speech.wav");
+    body.append("mode", mode);
     return request<{ transcript: string }>("/speech/transcribe", {
       method: "POST",
       body,

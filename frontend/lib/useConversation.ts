@@ -17,7 +17,12 @@ export type Phase = "idle" | "opening" | "listening" | "thinking" | "speaking";
 interface Turn {
   text: string;
   turnId: string;
+  /** The same recording read a second way, when the caller was asked for their number. */
+  heardAgain?: string;
 }
+
+// A second reading of a phone number is worth waiting for, but not for long.
+const SECOND_READING_MS = 2500;
 
 // Kept for this browser tab only, so a refresh carries on but a new visitor starts afresh.
 const saved = {
@@ -101,14 +106,19 @@ export function useConversation() {
     player.play(clips, answer.audioMimeType, expectsAnswer ? () => void actions.current.listen() : undefined);
   }
 
-  async function ask(turn: Turn) {
+  async function ask(turn: Turn, secondReading?: Promise<string | null>) {
     setUnanswered(turn);
     acknowledge(turn.text);
     setThinking(true);
     setFailed(false);
     setError(null);
     try {
-      const res = await api.turn(turn.text, turn.turnId, conversationId.current);
+      if (secondReading) {
+        const again = await secondReading;
+        if (unanswered.current !== turn) return; // "New complaint" was pressed meanwhile
+        if (again) setUnanswered((turn = { ...turn, heardAgain: again }));
+      }
+      const res = await api.turn(turn.text, turn.turnId, conversationId.current, turn.heardAgain);
       if (unanswered.current !== turn) return; // "New complaint" was pressed meanwhile
       setUnanswered(null);
       conversationId.current = res.conversationId;
@@ -132,14 +142,14 @@ export function useConversation() {
     }
   }
 
-  async function send(text: string) {
+  async function send(text: string, secondReading?: Promise<string | null>) {
     const clean = text.trim();
     if (!clean) return;
     silentTurns.current = 0;
     setHeard(clean);
     // Something said earlier that got no answer goes along with it.
     const earlier = unanswered.current?.text;
-    await ask({ text: earlier ? `${earlier} ${clean}` : clean, turnId: newId() });
+    await ask({ text: earlier ? `${earlier} ${clean}` : clean, turnId: newId() }, secondReading);
   }
 
   /** Stop listening and send what was heard: on a tap, or by itself after a pause. */
@@ -148,13 +158,28 @@ export function useConversation() {
     endPress();
     const text = await mic.stop();
     if (during !== visit.current) return;
-    if (text) return send(text);
+    if (text) return send(text, askedForNumber() ? readAgain() : undefined);
     // Nobody answered: ask the question once more, then leave it to them. The
     // last clip is the question itself, so a long read-back isn't repeated.
     if (byItself && mic.heardNobody() && last && speech?.audio.length && silentTurns.current++ === 0) {
       mic.cancel(); // clears the "didn't hear anything" message
       speak({ ...last, ...speech }, speech.audio.slice(-1));
     }
+  }
+
+  /** Was the last question for the caller's mobile number? */
+  function askedForNumber() {
+    return last?.stage === "collecting" && /मोबाइल|mobile|नंबर|number/i.test(reply);
+  }
+
+  /** The turn's recording read again in "transcribe" mode. Null if it is slow or fails: then the turn goes as it is. */
+  function readAgain(): Promise<string | null> {
+    const wav = mic.recordingWav();
+    if (!wav) return Promise.resolve(null);
+    return Promise.race([
+      api.transcribe(wav, "transcribe").then((r) => r.transcript || null),
+      wait(SECOND_READING_MS).then(() => null),
+    ]).catch(() => null);
   }
 
   /** Carries on from the step that failed, with what the user already said. */

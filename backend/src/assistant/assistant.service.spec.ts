@@ -44,6 +44,14 @@ describe('AssistantService', () => {
     expect(answer.reply).toContain('3 other people have already reported this spot');
   });
 
+  it('asks for the number again, without the AI, when the two readings differ', async () => {
+    const t = setup();
+    const answer = await t.service.turn('c1', '98765 43210', false, undefined, '98765 43270');
+    expect(answer.reply).toMatch(/दो तरह|two different ways/);
+    expect(t.llm.runTurn).not.toHaveBeenCalled();
+    expect(t.tickets.create).not.toHaveBeenCalled();
+  });
+
   it('names the department, but only once the complaint is complete', async () => {
     const t = setup();
     expect(await t.say('yes')).toMatchObject({ department: { key: 'nhai' }, reply: expect.stringContaining('usually handled by NHAI') });

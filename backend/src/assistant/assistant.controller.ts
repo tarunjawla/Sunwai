@@ -32,6 +32,12 @@ class TurnDto {
   @IsUUID()
   turnId?: string;
 
+  /** The same recording transcribed a second way, to double-check a spoken phone number. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(4000)
+  heardAgain?: string;
+
   /** Set false to skip text-to-speech (e.g. for tests). */
   @IsOptional()
   @IsBoolean()
@@ -65,7 +71,7 @@ export class AssistantController {
 
   @Post('turn')
   turn(@Body() dto: TurnDto) {
-    return this.assistant.turn(dto.conversationId, dto.text, dto.speak ?? true, dto.turnId);
+    return this.assistant.turn(dto.conversationId, dto.text, dto.speak ?? true, dto.turnId, dto.heardAgain);
   }
 
   /** Phones shrink photos before sending; 6 MB still allows one that wasn't. */
