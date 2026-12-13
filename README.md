@@ -99,6 +99,14 @@ note of the language spoken, so an official knows which language to call back in
   one mistake this app can't make.
 - **One tap, then it's a conversation.** The mic opens by itself after each question and
   sends when the person pauses, judged against the room's own background noise.
+- **On a loud street it says how to be heard.** The app doesn't measure decibels: the
+  browser cleans up and re-levels the mic before the app sees it, so an absolute loudness
+  means little. It checks whether the voice stands clear of the background, which is what
+  the pause detector needs too. When the background drowns the voice for half a second,
+  the hint under the button changes to "It's loud here. Hold the phone close, and keep the
+  button held while you speak": holding keeps the turn open until it is let go. The
+  thresholds are checked on made-up sound levels (`frontend/scripts/check-noise.mjs`),
+  not yet on a real street.
 - **Yellow means it's your turn.** The whole screen turns yellow while the app listens, so
   it works at a glance, in noise, and for people who can't read.
 - **Replies are synthesized sentence by sentence in parallel**, so the voice starts in
@@ -125,6 +133,7 @@ note of the language spoken, so an official knows which language to call back in
 | `frontend/app/page.tsx` | Talk screen |
 | `frontend/lib/useConversation.ts` | The conversation loop: listen, send, speak, retry |
 | `frontend/lib/useLiveTranscription.ts` | Live transcription, with the recording as a backup |
+| `frontend/lib/streetNoise.ts` | Decides when the background is drowning the caller's voice |
 | `frontend/lib/useOfflineQueue.ts` | Keeps complaints recorded with no signal and sends them when there is one |
 | `backend/src/assistant/offline-filing.ts` | What a complaint filed from one offline recording contains |
 | `frontend/app/dashboard/page.tsx` | Officials' dashboard |

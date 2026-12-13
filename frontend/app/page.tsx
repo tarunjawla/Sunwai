@@ -203,6 +203,7 @@ export default function TalkPage() {
             say={say}
             phrase={talk.phrase}
             holding={talk.holding}
+            loud={talk.loud}
             letGo={hold.letGo}
             button={hold.button}
           />
@@ -272,12 +273,14 @@ interface TalkButtonProps {
   /** Said aloud while the AI works out a reply. */
   phrase: string | null;
   holding: boolean;
+  /** The street is drowning the caller's voice (lib/streetNoise.ts). */
+  loud: boolean;
   /** Held for the first time on a phone, which can only listen once the finger lifts. */
   letGo: boolean;
   button: ButtonHTMLAttributes<HTMLButtonElement>;
 }
 
-function TalkButton({ phase, level, confirming, started, filed, say, phrase, holding, letGo, button }: TalkButtonProps) {
+function TalkButton({ phase, level, confirming, started, filed, say, phrase, holding, loud, letGo, button }: TalkButtonProps) {
   const listening = phase === "listening";
   const busy = phase === "thinking" || phase === "opening";
   const title = letGo
@@ -292,7 +295,12 @@ function TalkButton({ phase, level, confirming, started, filed, say, phrase, hol
   const hint = letGo
     ? ""
     : listening && holding
-    ? say("छोड़ते ही चला जाएगा", "Sends when you let go")
+    ? loud
+      ? say("शोर ज़्यादा है, फ़ोन पास रखें। छोड़ते ही चला जाएगा", "It's loud here, hold the phone close. Sends when you let go")
+      : say("छोड़ते ही चला जाएगा", "Sends when you let go")
+    : listening && loud
+    ? // Calm, and only what to do: holding keeps the turn open through the noise.
+      say("शोर ज़्यादा है। फ़ोन पास रखें और बोलते समय बटन दबाए रखें", "It's loud here. Hold the phone close, and keep the button held while you speak")
     : listening
     ? confirming
       ? say("बोलकर भी बता सकते हैं", "Or just say it")
