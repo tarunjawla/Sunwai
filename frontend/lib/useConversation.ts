@@ -56,18 +56,26 @@ export function useConversation() {
   const visit = useRef(0); // goes up with every "New complaint"
 
   // Short phrases said while the AI thinks, so there's no dead air. Fetched
-  // ahead, because one that arrives late would only delay the reply.
+  // ahead, because one that arrives late would only delay the reply. To save
+  // data on weak networks: nothing until someone starts, then only what the
+  // first answer needs in both languages, then only the caller's language.
   const recordings = useRef(new Map<string, string>());
+  const requested = useRef(new Set<string>());
   const [phrase, setPhrase] = useState<string | null>(null);
   const lastPhrase = useRef<string | null>(null);
-  useEffect(() => {
-    for (const moment of Object.keys(PHRASES) as Moment[])
-      for (const lang of ["hi", "en"] as Lang[])
+  function fetchPhrases(langs: Lang[], moments = Object.keys(PHRASES) as Moment[]) {
+    for (const moment of moments)
+      for (const lang of langs)
         for (const text of PHRASES[moment][lang]) {
           const file = recordingOf(lang, moment, text);
-          fetchBase64(file).then((clip) => recordings.current.set(file, clip)).catch(() => {});
+          if (requested.current.has(file)) continue;
+          requested.current.add(file);
+          fetchBase64(file)
+            .then((clip) => recordings.current.set(file, clip))
+            .catch(() => requested.current.delete(file));
         }
-  }, []);
+  }
+  const starting = () => fetchPhrases(["hi", "en"], ["problem", "other"]);
 
   /** Says something that fits what was just asked and answered. */
   function acknowledge(said: string) {
@@ -108,6 +116,7 @@ export function useConversation() {
       // A "thank you" after filing must not take the number off the receipt.
       setLast((before) => ({ ...res, ticket: res.ticket ?? (res.stage === "confirmed" ? (before?.ticket ?? null) : null) }));
       setReply(res.reply);
+      fetchPhrases([res.replyLanguage.startsWith("en") ? "en" : "hi"]);
       setSpeech(res);
       speak(res, res.audio);
     } catch (err) {
@@ -195,6 +204,7 @@ export function useConversation() {
         if (conversationId.current || unanswered.current) return; // already talking
         conversationId.current = id;
         setLast(before);
+        fetchPhrases([before.replyLanguage.startsWith("en") ? "en" : "hi"]);
         setHeard(before.turns.findLast((t) => t.role === "user")?.text ?? "");
         setReply(before.turns.findLast((t) => t.role === "assistant")?.text ?? "");
       } catch (err) {
@@ -216,6 +226,7 @@ export function useConversation() {
   }, [restore]);
 
   async function onMicTap() {
+    starting();
     player.unlock();
     if (mic.state === "listening") {
       await finish();
@@ -239,6 +250,7 @@ export function useConversation() {
   function onPress(startsAudio: boolean): boolean {
     const opening = mic.state === "idle";
     if (thinking || (!opening && mic.state !== "listening") || (!startsAudio && !mic.opened())) return false;
+    starting();
     player.unlock();
     mic.hold(true);
     setHolding(true);
@@ -298,6 +310,7 @@ export function useConversation() {
     },
     /** Typed words, or a button that stands for them. */
     sendText: (text: string) => {
+      starting();
       player.unlock();
       mic.cancel(); // replaces whatever the mic was hearing
       void send(text);

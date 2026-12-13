@@ -131,7 +131,8 @@ function Complaints({ tickets, updatedAt: now, stale, message, setMessage, showE
   const [department, setDepartment] = useState<DepartmentKey | "">("");
   const [query, setQuery] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
-  const [notify, setNotify] = useState(false);
+  // On by default: a citizen who hears nothing back assumes nobody read it.
+  const [notify, setNotify] = useState(true);
   const [saving, setSaving] = useState<string | null>(null);
 
   const inView: Record<View, (t: Ticket) => boolean> = {

@@ -64,6 +64,11 @@ export default function TalkPage() {
           <div className="md:order-last sideways:order-none">
             <Receipt answer={last} say={say} />
             {filed && <ShareReceipt answer={last} say={say} />}
+            {filed && last.fields.phone && (
+              <p className="mt-1 px-4 text-base leading-snug text-muted">
+                {say("स्थिति बदलने पर आपको इसी नंबर पर SMS आएगा।", "You'll get an SMS on this number when its status changes.")}
+              </p>
+            )}
           </div>
         )}
         {started ? (
@@ -194,7 +199,7 @@ function TalkButton({ phase, level, confirming, started, filed, say, phrase, hol
     : listening
     ? confirming
       ? say("बोलकर भी बता सकते हैं", "Or just say it")
-      : say("रुकते ही चला जाएगा। शोर हो तो दबाए रखें", "Sends when you pause. Noisy? Hold the button")
+      : say("रुकते ही चला जाएगा। सोचना हो या शोर हो, तो दबाए रखें", "Sends when you pause. Need time, or it's noisy? Hold the button")
     : !started ? "Tap and speak, in Hindi or English" : "";
 
   return (
