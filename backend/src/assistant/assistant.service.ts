@@ -320,7 +320,12 @@ export class AssistantService {
   async fileOffline(recording: OfflineRecording) {
     return this.queue.run(recording.id, async () => {
       const before = await this.conversations.findByPk(recording.id);
-      if (before?.ticketId) return this.offlineAnswer(await this.tickets.get(before.ticketId), 0);
+      if (before?.ticketId) {
+        // Sent again because the first answer never reached the phone: the same answer, grouping included.
+        const filed = await this.tickets.get(before.ticketId);
+        const first = filed.fields.groupOf;
+        return this.offlineAnswer(filed, first ? (await this.tickets.groupSize(first)) - 1 : 0);
+      }
 
       const read = await retryOnce(() => this.sarvam.hear(recording.audio, 'offline.wav', 'codemix', DOMAIN.keyterms));
       const heard = withoutLeak(read.transcript, DOMAIN.keyterms).trim();
@@ -331,7 +336,10 @@ export class AssistantService {
         retryOnce(() => this.llm.understandRecording(heard)),
         geo ? this.geocoder.reverse(geo.lat, geo.lng) : null,
       ]);
-      const fields = offlineFields(understood.fields, { heard, phone: recording.phone, geo, address, recordedAt: recording.recordedAt });
+      // Where the map puts the city the caller named, to notice a phone that was somewhere else.
+      const saidCity = understood.fields.city?.trim();
+      const saidCityAt = geo && saidCity ? await this.geocoder.search(saidCity) : null;
+      const fields = offlineFields(understood.fields, { heard, phone: recording.phone, geo, address, saidCityAt, recordedAt: recording.recordedAt });
 
       // Before filing, so the complaint is created with its photo.
       const { photo } = recording;

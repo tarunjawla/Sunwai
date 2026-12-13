@@ -52,7 +52,12 @@ export type FiledFields = DomainFields & {
   /** How often the citizen said it wasn't really fixed. */
   reopened?: number;
   /** Recorded with no connection and filed without a read-back: the caller's exact words, and when they spoke. */
-  offline?: { heard: string; recordedAt: string };
+  /**
+   * Filed from a recording kept offline. `recordedAt` is null when the phone's clock
+   * couldn't be believed. `phoneWasIn` is set when the phone was far from the city the
+   * caller named, so its location was not used as the complaint's.
+   */
+  offline?: { heard: string; recordedAt: string | null; phoneWasIn?: string };
 };
 
 const NAMES: Record<DepartmentKey, Name> = {

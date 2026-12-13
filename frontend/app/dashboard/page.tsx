@@ -345,7 +345,7 @@ interface Extra {
   proofAt?: string;
   reopened?: number;
   /** Recorded with no connection and filed without a read-back. */
-  offline?: { heard: string; recordedAt: string };
+  offline?: { heard: string; recordedAt: string | null; phoneWasIn?: string };
 }
 const extra = (t: Ticket) => t.fields as unknown as Extra;
 /** The first report of the same spot, or the complaint itself. */
@@ -464,10 +464,15 @@ function Complaint({ ticket: t, now, open, saving, notify, onToggle, onNotify, o
           {offline && (
             <div className="text-sm">
               <p className="text-muted">
-                Recorded with no connection at {clock(offline.recordedAt)}, and filed by the phone when it was back online. Nobody read the details back, so check them
-                against the caller&apos;s own words:
+                Recorded with no connection{offline.recordedAt ? ` at ${clock(offline.recordedAt)}` : " (when isn't known: the phone's clock was wrong)"}, and filed by the
+                phone when it was back online. Nobody read the details back, so check them against the caller&apos;s own words:
               </p>
               <p className="mt-1 text-base">“{offline.heard}”</p>
+              {offline.phoneWasIn && (
+                <p className="mt-1 text-muted">
+                  The phone was in {offline.phoneWasIn} when this was recorded, far from the city the caller named, so its location was not added.
+                </p>
+              )}
             </div>
           )}
           {sameSpot.length > 0 && <p className="text-sm">Also reported as {sameSpot.join(", ")}. Changing the status changes all of them.</p>}

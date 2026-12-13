@@ -11,7 +11,8 @@ interface Props {
   /** This one is being sent right now. */
   sending: boolean;
   onPhone: (phone: string) => void;
-  onPhoto: (file: File) => Promise<void>;
+  /** Resolves false if the photo couldn't be used. */
+  onPhoto: (file: File) => Promise<boolean>;
   onLocate: () => void;
   onRemove: () => void;
 }
@@ -45,6 +46,7 @@ export function KeptOffline({ item, say, sending, onPhone, onPhoto, onLocate, on
 function Waiting({ item, say, sending, onPhone, onPhoto, onLocate, onRemove }: Props) {
   const input = useRef<HTMLInputElement>(null);
   const [adding, setAdding] = useState(false);
+  const [badPhoto, setBadPhoto] = useState(false);
   const [sure, setSure] = useState(false);
 
   async function addPhoto(e: ChangeEvent<HTMLInputElement>) {
@@ -52,22 +54,32 @@ function Waiting({ item, say, sending, onPhone, onPhoto, onLocate, onRemove }: P
     e.target.value = "";
     if (!file) return;
     setAdding(true);
-    await onPhoto(file).finally(() => setAdding(false));
+    setBadPhoto(false);
+    await onPhoto(file)
+      .then((added) => setBadPhoto(!added), () => setBadPhoto(true))
+      .finally(() => setAdding(false));
   }
 
   return (
     <section aria-label={say("ऑफ़लाइन सेव की गई शिकायत", "Complaint saved offline")} className="rounded-lg border-2 border-ink bg-receipt px-4 py-3">
       <p className="flex items-center gap-2 text-sm text-muted">
         <CloudOff aria-hidden size={16} strokeWidth={1.75} />
-        {say("इस फ़ोन में सेव है · अस्थायी नंबर", "Saved on this phone · temporary number")}
+        {item.onlyHere ? say("इस पेज में रखी है · अस्थायी नंबर", "Kept on this page · temporary number") : say("इस फ़ोन में सेव है · अस्थायी नंबर", "Saved on this phone · temporary number")}
       </p>
       <p className="text-3xl leading-tight font-semibold tabular-nums">{item.tempId}</p>
       <p role="status" className="mt-1 text-lg leading-snug font-medium">
         {sending ? say("नेटवर्क आ गया, भेज रहे हैं…", "Signal is back, sending…") : say("नेटवर्क आते ही अपने-आप दर्ज हो जाएगी।", "It will be filed by itself when the signal returns.")}
       </p>
-      <p className="text-base leading-snug text-muted">
-        {say("पेज बंद हो जाए तो बाद में Sunwai फिर खोल लें, ये यहीं मिलेगी।", "If this page closes, open Sunwai again later. It will still be here.")}
-      </p>
+      {item.onlyHere ? (
+        // The phone's storage refused it, so closing the page would lose it.
+        <p role="alert" className="text-base leading-snug font-medium text-danger">
+          {say("ये फ़ोन इसे सेव नहीं कर पाया। नेटवर्क आने तक ये पेज खुला रखें।", "This phone couldn't save it. Keep this page open until the signal returns.")}
+        </p>
+      ) : (
+        <p className="text-base leading-snug text-muted">
+          {say("पेज बंद हो जाए तो बाद में Sunwai फिर खोल लें, ये यहीं मिलेगी।", "If this page closes, open Sunwai again later. It will still be here.")}
+        </p>
+      )}
 
       <div className="mt-2 border-t border-dashed border-line pt-2">
         <label className="flex items-center gap-3 py-1">
@@ -80,6 +92,8 @@ function Waiting({ item, say, sending, onPhone, onPhoto, onLocate, onRemove }: P
             maxLength={11}
             defaultValue={item.phone?.replace(/^(\d{5})(\d{5})$/, "$1 $2") ?? ""}
             onChange={(e) => onPhone(e.target.value)}
+            // What is being sent is already on its way: a change now would stay on the phone.
+            disabled={sending}
             placeholder={say("मोबाइल नंबर (चाहें तो)", "Mobile number (optional)")}
             className="min-h-11 min-w-0 flex-1 rounded-lg border border-line bg-receipt px-3 text-lg tabular-nums placeholder:text-base placeholder:text-muted"
           />
@@ -90,7 +104,7 @@ function Waiting({ item, say, sending, onPhone, onPhoto, onLocate, onRemove }: P
       <div className="mt-1 flex flex-wrap gap-x-3">
         <Listen item={item} say={say} />
         <input ref={input} type="file" accept="image/*" capture="environment" onChange={(e) => void addPhoto(e)} className="hidden" />
-        <button type="button" onClick={() => input.current?.click()} disabled={adding} className={ACTION}>
+        <button type="button" onClick={() => input.current?.click()} disabled={adding || sending} className={ACTION}>
           {item.photo ? <Check aria-hidden size={18} strokeWidth={2} /> : <Camera aria-hidden size={18} strokeWidth={1.75} />}
           {item.photo ? say("फ़ोटो जुड़ गई", "Photo added") : say("फ़ोटो जोड़ें", "Add a photo")}
         </button>
@@ -100,16 +114,21 @@ function Waiting({ item, say, sending, onPhone, onPhoto, onLocate, onRemove }: P
             {say("फ़ोन की जगह जुड़ गई", "Phone's location added")}
           </p>
         ) : (
-          <button type="button" onClick={onLocate} disabled={item.place === "finding"} className={ACTION}>
+          <button type="button" onClick={onLocate} disabled={item.place === "finding" || sending} className={ACTION}>
             <LocateFixed aria-hidden size={18} strokeWidth={1.75} />
             {item.place === "finding" ? say("जगह ढूँढ रहे हैं…", "Finding you…") : say("मेरी जगह जोड़ें", "Add my location")}
           </button>
         )}
-        <button type="button" onClick={() => (sure ? onRemove() : setSure(true))} onBlur={() => setSure(false)} className={`${ACTION} ${sure ? "text-danger" : "text-muted"}`}>
+        <button type="button" onClick={() => (sure ? onRemove() : setSure(true))} onBlur={() => setSure(false)} disabled={sending} className={`${ACTION} ${sure ? "text-danger" : "text-muted"}`}>
           <Trash2 aria-hidden size={18} strokeWidth={1.75} />
           {sure ? say("पक्का हटाएँ? फिर दबाएँ", "Really delete? Tap again") : say("हटाएँ", "Delete")}
         </button>
       </div>
+      {badPhoto && (
+        <p role="alert" className="text-base leading-snug font-medium text-danger">
+          {say("ये फ़ोटो नहीं जुड़ सकी। कैमरे से नई फ़ोटो लें।", "That photo couldn't be added. Take a new one with the camera.")}
+        </p>
+      )}
     </section>
   );
 }

@@ -13,6 +13,19 @@ import { whereAmI } from "./whereAmI";
 const LOOK_EVERY_MS = 20_000;
 // A phone asked for its location usually answers within this. A complaint isn't sent without it sooner.
 const PLACE_WAIT_MS = 25_000;
+// What the server accepts as a photo, with room to spare under its 6 MB limit.
+const PHOTO_TYPES = /^image\/(jpeg|png|webp)$/;
+const PHOTO_MAX_BYTES = 5 * 1024 * 1024;
+// A recording the server couldn't file is tried again after 20 s, then 40 s, 80 s… up to this.
+const LONGEST_WAIT_MS = 5 * 60_000;
+
+/** Is it this item's turn? Not while its location is being found, or just after the server couldn't file it. */
+function ready(item: Kept, now = Date.now()): boolean {
+  if (item.filed || item.failed) return false;
+  if (item.place === "finding" && now - (item.findingSince ?? item.recordedAt) < PLACE_WAIT_MS) return false;
+  const wait = Math.min(LOOK_EVERY_MS * 2 ** (item.tries - 1), LONGEST_WAIT_MS);
+  return !(item.tries > 0 && item.triedAt && now - item.triedAt < wait);
+}
 
 /**
  * Complaints recorded with no connection: kept on the phone, and sent by
@@ -29,8 +42,7 @@ export function useOfflineQueue() {
     if (busy.current || !navigator.onLine) return;
     busy.current = true;
     try {
-      const ready = (item: Kept) => !item.filed && !item.failed && !(item.place === "finding" && Date.now() - item.recordedAt < PLACE_WAIT_MS);
-      if (!(await allKept()).some(ready) || !(await api.reachable())) return;
+      if (!(await allKept()).some((item) => ready(item)) || !(await api.reachable())) return;
       setSending(true);
       // Read again before each one: a number or photo may have been added while the last was sent.
       const tried = new Set<string>();
@@ -46,12 +58,15 @@ export function useOfflineQueue() {
         } catch (err) {
           const status = err instanceof ApiError ? err.status : 0;
           if (status === 422) await change(next.id, { failed: "unheard" });
-          else if (status === 400 || status === 413) await change(next.id, { failed: "refused" });
-          else {
-            // The connection went again, or the server is struggling: leave the rest for the next look.
-            await change(next.id, (item) => ({ tries: item.tries + 1 }));
-            break;
-          }
+          else if ((status === 400 || status === 413) && next.photo) {
+            // Most likely the photo, too large or in a format the server can't read. The complaint matters more: send it without.
+            await change(next.id, { photo: undefined, photoType: undefined });
+            tried.delete(next.id);
+          } else if (status === 400 || status === 413) await change(next.id, { failed: "refused" });
+          // The connection went again: leave the rest for the next look.
+          else if (status === 0 || status === 408) break;
+          // The server answered, but couldn't file this one. It waits longer each time, and the others still get their turn.
+          else await change(next.id, (item) => ({ tries: item.tries + 1, triedAt: Date.now() }));
         }
         await refresh();
       }
@@ -86,7 +101,7 @@ export function useOfflineQueue() {
   /** Where the phone is. Asked for without a prompt only if the person already allowed it. */
   const locate = useCallback(
     async (id: string) => {
-      await change(id, { place: "finding" });
+      await change(id, { place: "finding", findingSince: Date.now() });
       await refresh();
       try {
         const { coords } = await whereAmI();
@@ -129,9 +144,12 @@ export function useOfflineQueue() {
     keepRecording,
     locate,
     setPhone: (id: string, phone: string) => edit(id, { phone: phone.replace(/\D/g, "").slice(-10) || undefined }),
+    /** False if the photo can't be used: a format the phone couldn't convert (HEIC on some), or too large. */
     addPhoto: async (id: string, file: File) => {
       const photo = await shrinkPhoto(file);
-      await edit(id, { photo: await photo.arrayBuffer(), photoType: photo.type || "image/jpeg" });
+      if (!PHOTO_TYPES.test(photo.type) || photo.size > PHOTO_MAX_BYTES) return false;
+      await edit(id, { photo: await photo.arrayBuffer(), photoType: photo.type });
+      return true;
     },
     remove: async (id: string) => {
       await forget(id);

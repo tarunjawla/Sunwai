@@ -143,14 +143,14 @@ export class AssistantController {
     const audio = files.file?.[0];
     const photo = files.photo?.[0];
     if (!audio) throw new BadRequestException('Send the recording as multipart field "file"');
-    if (photo && !/^image\/(jpeg|png|webp)$/.test(photo.mimetype)) {
-      throw new BadRequestException('The photo must be a JPEG, PNG or WebP');
-    }
+    // A photo that can't be used (HEIC from some phones) is left out. Refusing the request
+    // would lose the complaint with it: the phone doesn't send a refused recording again.
+    const usable = photo && /^image\/(jpeg|png|webp)$/.test(photo.mimetype) ? photo : undefined;
     const located = dto.lat !== undefined && dto.lng !== undefined;
     return this.assistant.fileOffline({
       id: dto.id,
       audio: audio.buffer,
-      photo: photo && { mime: photo.mimetype, data: photo.buffer },
+      photo: usable && { mime: usable.mimetype, data: usable.buffer },
       phone: dto.phone,
       geo: located ? { lat: dto.lat!, lng: dto.lng!, accuracy: dto.accuracy ?? null, source: 'gps' } : undefined,
       recordedAt: dto.recordedAt,

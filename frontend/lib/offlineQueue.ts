@@ -21,8 +21,14 @@ export interface Kept {
   geo?: { lat: number; lng: number; accuracy: number | null };
   /** "finding" while the phone works out where it is. */
   place: "finding" | "found" | "none";
+  /** When the phone was last asked where it is. */
+  findingSince?: number;
   phone?: string;
+  /** How often the server answered that it couldn't file this one, and when it last did. */
   tries: number;
+  triedAt?: number;
+  /** The phone's storage refused it, so it lasts only while this page is open. Worked out on reading, never stored. */
+  onlyHere?: boolean;
   /** The server can't use it, so it is not sent again: nothing was heard, or it was refused. */
   failed?: "unheard" | "refused";
   filed?: Filed;
@@ -73,12 +79,18 @@ async function run<T>(mode: IDBTransactionMode, work: (store: IDBObjectStore) =>
 /** Oldest first. */
 export async function allKept(): Promise<Kept[]> {
   const stored = (await run<Kept[]>("readonly", (store) => store.getAll()).catch(() => undefined)) ?? [];
-  const byId = new Map([...stored, ...memory.values()].map((item) => [item.id, item]));
+  const here = [...memory.values()].map((item) => ({ ...item, onlyHere: true }));
+  const byId = new Map([...stored, ...here].map((item) => [item.id, item]));
   return [...byId.values()].sort((a, b) => a.recordedAt - b.recordedAt);
 }
 
-/** If the phone's storage is full or refuses, the item is still kept while the page is open. */
-export async function keep(item: Kept): Promise<void> {
+/**
+ * If the phone's storage is full or refuses, the item is still kept while the page
+ * is open, and allKept() marks it `onlyHere` so the caller is told not to close it.
+ */
+export async function keep(kept: Kept): Promise<void> {
+  const item = { ...kept };
+  delete item.onlyHere;
   try {
     if ((await open()) === null) throw new Error("no storage");
     await run("readwrite", (store) => store.put(item));
@@ -88,10 +100,17 @@ export async function keep(item: Kept): Promise<void> {
   }
 }
 
+// One change at a time. A typed number and the phone's location arriving together
+// would otherwise both read the item, and the second to write would undo the first.
+let changing: Promise<void> = Promise.resolve();
+
 /** Changes one item, reading it first so a change made meanwhile isn't lost. */
-export async function change(id: string, changes: Partial<Kept> | ((item: Kept) => Partial<Kept>)): Promise<void> {
-  const item = (await allKept()).find((kept) => kept.id === id);
-  if (item) await keep({ ...item, ...(typeof changes === "function" ? changes(item) : changes) });
+export function change(id: string, changes: Partial<Kept> | ((item: Kept) => Partial<Kept>)): Promise<void> {
+  changing = changing.catch(() => undefined).then(async () => {
+    const item = (await allKept()).find((kept) => kept.id === id);
+    if (item) await keep({ ...item, ...(typeof changes === "function" ? changes(item) : changes) });
+  });
+  return changing;
 }
 
 export async function forget(id: string): Promise<void> {

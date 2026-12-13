@@ -58,6 +58,23 @@ describe('offlineFields', () => {
     expect(spoken).toMatchObject({ location: 'Shiv Mandir', city: 'Ajmer' });
   });
 
+  it("does not use the phone's location when the caller named a city far from it", () => {
+    const said = { ...none, category: 'roads' as const, location: 'Shiv Mandir', city: 'Ajmer' };
+    const ajmer = { lat: 26.45, lng: 74.64 };
+    const away = offlineFields(said, { heard: 'x', geo, address, saidCityAt: ajmer }, NOW);
+    expect(away).toMatchObject({ location: 'Shiv Mandir', city: 'Ajmer', pincode: null });
+    expect(away.geo).toBeUndefined();
+    expect(away.offline?.phoneWasIn).toBe('Jaipur');
+
+    // Naming the city the phone is in, or one of its suburbs, keeps the pin.
+    const there = offlineFields({ ...said, city: 'Jaipur' }, { heard: 'x', geo, address, saidCityAt: { lat: 26.91, lng: 75.79 } }, NOW);
+    expect(there.geo).toMatchObject({ lat: 26.85 });
+    expect(there.offline?.phoneWasIn).toBeUndefined();
+
+    // The map couldn't place the city: the phone's location is kept, as before.
+    expect(offlineFields(said, { heard: 'x', geo, address, saidCityAt: null }, NOW).geo).toMatchObject({ lat: 26.85 });
+  });
+
   it('prefers a typed number, and drops one that is not a mobile number', () => {
     const said = { ...none, phone: '9811122233' };
     expect(
@@ -93,10 +110,11 @@ describe('offlineFields', () => {
     const at = (recordedAt?: string) =>
       offlineFields(none, { heard: 'x', recordedAt }, NOW).offline?.recordedAt;
     expect(at('2026-12-13T07:40:00Z')).toBe('2026-12-13T07:40:00.000Z');
-    expect(at('2027-01-01T00:00:00Z')).toBe('2026-12-13T08:00:00.000Z');
-    expect(at('2026-11-01T00:00:00Z')).toBe('2026-12-13T08:00:00.000Z');
-    expect(at('yesterday')).toBe('2026-12-13T08:00:00.000Z');
-    expect(at()).toBe('2026-12-13T08:00:00.000Z');
+    // Not replaced by the time of filing, which is not when it was recorded.
+    expect(at('2027-01-01T00:00:00Z')).toBeNull();
+    expect(at('2026-11-01T00:00:00Z')).toBeNull();
+    expect(at('yesterday')).toBeNull();
+    expect(at()).toBeNull();
   });
 });
 
@@ -162,7 +180,7 @@ function setup() {
       conversations.set(row.id, row),
     sequelize: { transaction: (work: (t: object) => unknown) => work({}) },
   };
-  const geocoder = { reverse: vi.fn().mockResolvedValue(address) };
+  const geocoder = { reverse: vi.fn().mockResolvedValue(address), search: vi.fn().mockResolvedValue({ lat: 26.91, lng: 75.79 }) };
   const service = new AssistantService(
     model as never,
     {} as never,
@@ -210,6 +228,26 @@ describe('AssistantService.fileOffline', () => {
     expect(second.ticket.reference).toBe(first.ticket.reference);
     expect(t.tickets.create).toHaveBeenCalledOnce();
     expect(t.sarvam.hear).toHaveBeenCalledOnce();
+  });
+
+  it('gives a repeat of a grouped complaint the same answer, its group included', async () => {
+    const t = setup();
+    const first = await t.service.fileOffline(t.recording);
+    t.tickets.get.mockResolvedValue({ id: first.ticket.id, reference: first.ticket.reference, fields: { groupOf: 'SUN-100000' } as FiledFields });
+    t.tickets.groupSize.mockResolvedValue(3);
+    const again = await t.service.fileOffline(t.recording);
+    expect(again.ticket).toMatchObject({ reference: first.ticket.reference, others: 2 });
+    expect(t.tickets.create).toHaveBeenCalledOnce();
+  });
+
+  it("leaves the phone's location out when the caller named a city far from the phone", async () => {
+    const t = setup();
+    t.geocoder.search.mockResolvedValue({ lat: 26.45, lng: 74.64 });
+    await t.service.fileOffline(t.recording);
+    expect(t.geocoder.search).toHaveBeenCalledWith('Jaipur');
+    const [fields] = t.tickets.create.mock.calls[0];
+    expect(fields.geo).toBeUndefined();
+    expect(fields.offline?.phoneWasIn).toBe('Jaipur');
   });
 
   it('files nothing when the recording is silent', async () => {
