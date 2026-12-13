@@ -4,7 +4,7 @@ import type { TurnResult } from './llm.service.js';
 
 const full: DomainFields = {
   category: 'roads',
-  description: 'सड़क पर बड़ा गड्ढा है।',
+  description: 'सड़क पर बड़ा गड्ढा है।', summary_en: 'Pothole on the main road',
   location: 'Shiv Mandir, Malviya Nagar',
   city: 'Jaipur',
   pincode: null,

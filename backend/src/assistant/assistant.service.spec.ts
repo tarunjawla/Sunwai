@@ -3,7 +3,7 @@ import { AssistantService } from './assistant.service.js';
 import type { DomainFields } from './domain.js';
 
 const fields: DomainFields = {
-  category: 'roads', description: 'Big pothole', location: 'Shiv Mandir', city: 'Jaipur',
+  category: 'roads', description: 'Big pothole', summary_en: 'Pothole on the main road', location: 'Shiv Mandir', city: 'Jaipur',
   pincode: null, road_type: 'highway', urgency: 'high', name: null, phone: '9876543210',
 };
 const yes = { fields, stage: 'confirmed', reply: 'It is registered.', reply_language: 'en-IN' };

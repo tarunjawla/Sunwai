@@ -305,6 +305,11 @@ function Complaint({ ticket: t, now, open, saving, notify, onToggle, onNotify, o
         <category.icon aria-label={category.en} size={20} strokeWidth={1.75} className="mt-0.5" />
         <span>
           <span className={`block leading-snug font-medium ${open ? "" : "line-clamp-2"}`}>{t.fields.description}</span>
+          {t.fields.summary_en && /[\u0900-\u097f]/.test(t.fields.description ?? "") && (
+            <span lang="en" className={`block text-sm leading-snug ${open ? "" : "line-clamp-1"}`}>
+              {t.fields.summary_en}
+            </span>
+          )}
           <span className="flex items-center gap-1.5 text-sm text-muted">
             {place}
             {t.photoUrl && <Camera aria-label="Has a photo" size={14} strokeWidth={1.75} className="shrink-0" />}
