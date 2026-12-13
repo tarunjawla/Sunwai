@@ -9,11 +9,13 @@ import {
   Query,
   StreamableFile,
   UploadedFile,
+  UploadedFiles,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
-import { IsBoolean, IsIn, IsLatitude, IsLongitude, IsNumber, IsOptional, IsString, IsUUID, Max, MaxLength, Min, MinLength } from 'class-validator';
+import { FileFieldsInterceptor, FileInterceptor } from '@nestjs/platform-express';
+import { Type } from 'class-transformer';
+import { IsBoolean, IsISO8601, IsIn, IsLatitude, IsLongitude, IsNumber, IsOptional, IsString, IsUUID, Max, MaxLength, Min, MinLength } from 'class-validator';
 import { PER_IP, rateLimit, rateLimitPerConversation } from '../common/rate-limit.js';
 import { AssistantService } from './assistant.service.js';
 
@@ -68,6 +70,40 @@ class LocationDto {
   source?: 'gps' | 'map';
 }
 
+/** Sent as form fields beside the recording, so numbers arrive as text. */
+class OfflineDto {
+  /** Chosen by the phone when it saved the recording. Sending it again returns the same complaint. */
+  @IsUUID()
+  id: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsLatitude()
+  lat?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsLongitude()
+  lng?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @Max(100_000)
+  accuracy?: number;
+
+  /** Typed on the phone. One that isn't a mobile number is left out, not refused. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  phone?: string;
+
+  @IsOptional()
+  @IsISO8601()
+  recordedAt?: string;
+}
+
 // A person speaks a few turns a minute; 20 per conversation leaves plenty of room.
 @UseGuards(rateLimit(PER_IP), rateLimitPerConversation(20))
 @Controller('assistant')
@@ -87,6 +123,38 @@ export class AssistantController {
       throw new BadRequestException('Send a JPEG, PNG or WebP photo as multipart field "file"');
     }
     return this.assistant.addPhoto(id, file.mimetype, file.buffer);
+  }
+
+  /**
+   * A complaint recorded with no connection, sent by the phone once it has one:
+   * the recording as "file", and optionally a photo, the phone's location and a number.
+   */
+  @Post('offline')
+  @UseInterceptors(
+    FileFieldsInterceptor(
+      [
+        { name: 'file', maxCount: 1 },
+        { name: 'photo', maxCount: 1 },
+      ],
+      { limits: { fileSize: 6 * 1024 * 1024 } },
+    ),
+  )
+  offline(@UploadedFiles() files: { file?: Express.Multer.File[]; photo?: Express.Multer.File[] } = {}, @Body() dto: OfflineDto) {
+    const audio = files.file?.[0];
+    const photo = files.photo?.[0];
+    if (!audio) throw new BadRequestException('Send the recording as multipart field "file"');
+    if (photo && !/^image\/(jpeg|png|webp)$/.test(photo.mimetype)) {
+      throw new BadRequestException('The photo must be a JPEG, PNG or WebP');
+    }
+    const located = dto.lat !== undefined && dto.lng !== undefined;
+    return this.assistant.fileOffline({
+      id: dto.id,
+      audio: audio.buffer,
+      photo: photo && { mime: photo.mimetype, data: photo.buffer },
+      phone: dto.phone,
+      geo: located ? { lat: dto.lat!, lng: dto.lng!, accuracy: dto.accuracy ?? null, source: 'gps' } : undefined,
+      recordedAt: dto.recordedAt,
+    });
   }
 
   @Post('conversations/:id/location')

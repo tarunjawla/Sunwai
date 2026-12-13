@@ -140,6 +140,38 @@ export class LlmService {
       `Current stage: ${stage}\n\n` +
       `The user just said (speech recognition output):\n"${userText}"`;
 
+    return (
+      (await this.ask(userContent)) ?? {
+        fields: { ...FieldsSchema.parse(emptyFields()), ...known } as DomainFields,
+        stage,
+        reply: SAY_AGAIN[langOf(language)],
+        reply_language: langOf(language) === 'en' ? 'en-IN' : 'hi-IN',
+      }
+    );
+  }
+
+  /**
+   * One recording made where the phone had no connection, filed later with nobody
+   * to ask. Everything is filled from it at once. Throws if the AI gives nothing
+   * usable, so the phone keeps the recording and sends it again.
+   */
+  async understandRecording(heard: string): Promise<TurnResult> {
+    if (!this.hasKey) {
+      throw new ServiceUnavailableException('AI key not set (ANTHROPIC_API_KEY)');
+    }
+    const result = await this.ask(
+      'This complaint was recorded on a phone that had no connection, and is being filed now. You cannot ask the ' +
+        'caller anything, and your reply is never played. Fill every detail you can from this one recording, ' +
+        'including summary_en, and leave the rest null. Never guess a place, city or phone number that was not said. ' +
+        'Use stage "collecting" and a reply of one short sentence.\n\n' +
+        `The recording (speech recognition output):\n"${heard}"`,
+    );
+    if (!result) throw new Error('The AI gave nothing usable for an offline recording');
+    return result;
+  }
+
+  /** One structured answer from the model. Null if it refused or gave nothing usable. */
+  private async ask(userContent: string): Promise<TurnResult | null> {
     const started = Date.now();
     const response = await this.client.messages.parse({
       model: this.model,
@@ -155,12 +187,7 @@ export class LlmService {
 
     if (response.stop_reason === 'refusal' || !response.parsed_output) {
       this.logger.warn(`LLM gave no usable output (stop_reason=${response.stop_reason})`);
-      return {
-        fields: { ...FieldsSchema.parse(emptyFields()), ...known } as DomainFields,
-        stage,
-        reply: SAY_AGAIN[langOf(language)],
-        reply_language: langOf(language) === 'en' ? 'en-IN' : 'hi-IN',
-      };
+      return null;
     }
     return response.parsed_output;
   }

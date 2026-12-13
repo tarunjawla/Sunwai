@@ -4,6 +4,7 @@ import { Camera, Check, LocateFixed, Map as MapIcon } from "lucide-react";
 import { api, type Geo, type PhotoCheck, type PlaceAddress } from "@/lib/api";
 import type { Say } from "@/lib/language";
 import { shrinkPhoto } from "@/lib/shrinkPhoto";
+import { whereAmI } from "@/lib/whereAmI";
 import type { Point } from "./MapPicker";
 
 const MapPicker = dynamic(() => import("./MapPicker").then((m) => m.MapPicker), { ssr: false });
@@ -28,15 +29,6 @@ interface Props {
   request?: { kind: "gps" | "map"; id: number } | null;
   /** A voice request ended: located (true), or the caller closed the map (false). */
   onVoiceDone?: (located: boolean) => void;
-}
-
-/** Ask the phone where it is: precise first, then a rough fix, which works indoors. */
-function whereAmI(): Promise<GeolocationPosition> {
-  const ask = (options: PositionOptions) =>
-    new Promise<GeolocationPosition>((resolve, reject) => navigator.geolocation.getCurrentPosition(resolve, reject, options));
-  return ask({ enableHighAccuracy: true, timeout: 8_000, maximumAge: 60_000 }).catch((err: GeolocationPositionError) =>
-    err.code === err.PERMISSION_DENIED ? Promise.reject(err) : ask({ enableHighAccuracy: false, timeout: 15_000, maximumAge: 10 * 60_000 }),
-  );
 }
 
 /**

@@ -92,6 +92,8 @@ One conversation turn:
 | `frontend/app/page.tsx` | Talk screen |
 | `frontend/lib/useConversation.ts` | The conversation loop: listen, send, speak, retry |
 | `frontend/lib/useLiveTranscription.ts` | Live transcription, with the recording as a backup |
+| `frontend/lib/useOfflineQueue.ts` | Keeps complaints recorded with no signal and sends them when there is one |
+| `backend/src/assistant/offline-filing.ts` | What a complaint filed from one offline recording contains |
 | `frontend/app/dashboard/page.tsx` | Officials' dashboard |
 | `frontend/public/pcm-worklet.js` | Converts mic audio to 16 kHz PCM in the browser |
 | `eval/` | Speech-to-text accuracy tests on public Hindi/Hinglish datasets |
@@ -115,6 +117,7 @@ Callers may be on a weak connection, so each step can fail without losing what t
 |---|---|
 | Live transcription is slow, drops or never opens | Each turn is also recorded on the phone and sent in one piece |
 | The internet is down | What was said is kept, with a "Try again" button; it also retries by itself once back online |
+| There is no signal when a new complaint is spoken | The recording is saved on the phone with a temporary number like `SUN-OFF-104`, with the phone's location, a photo and a typed mobile number if the caller adds them. It is filed by itself when the signal returns, and the dashboard marks it "Filed offline: not read back to the caller" |
 | The reply is lost on the way | The phone asks again with the same turn id and gets the same answer (`turn_receipts`) |
 | "Yes" is sent twice at once | Turns of one conversation run one at a time, so one complaint is filed |
 | The page is refreshed | The conversation comes back, for up to 30 minutes |

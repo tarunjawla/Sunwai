@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, type Answer, type Speech, type TurnResponse } from "./api";
 import { languageOf, momentOf, PHRASES, pickOther, recordingOf, type Moment } from "./phrases";
 import type { Lang } from "./language";
+import { newId } from "./newId";
 import { useLiveTranscription } from "./useLiveTranscription";
 import { usePlayer } from "./usePlayer";
 
@@ -42,7 +43,7 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  * listens again. When something fails, nothing said is lost: `retry` picks up
  * from the step that failed, and runs by itself when the internet comes back.
  */
-export function useConversation() {
+export function useConversation(opts: { onCantSend?: (recording: Blob) => void } = {}) {
   const mic = useLiveTranscription("hi-IN", { onSilence: () => void actions.current.finish(true) });
   const player = usePlayer();
   // The latest exchange. Everything understood so far is on the receipt.
@@ -197,12 +198,27 @@ export function useConversation() {
     const text = await mic.stop();
     if (during !== visit.current) return;
     if (text) return send(text, askedForNumber() ? readAgain() : undefined);
+    if (mic.cantReach() && keepOffline()) return;
     // Nobody answered: ask the question once more, then leave it to them. The
     // last clip is the question itself, so a long read-back isn't repeated.
     if (byItself && mic.heardNobody() && last && speech?.audio.length && silentTurns.current++ === 0) {
       mic.cancel(); // clears the "didn't hear anything" message
       speak({ ...last, ...speech }, speech.audio.slice(-1));
     }
+  }
+
+  /**
+   * A new complaint spoken with no connection is handed over to be kept on the
+   * phone and filed when the signal returns. An answer to a question is not: the
+   * conversation it belongs to is on the server, so it waits for "Send again".
+   */
+  function keepOffline(): boolean {
+    const recording = mic.recordingWav();
+    const fresh = !conversationId.current || last?.stage === "confirmed" || last?.stage === "cancelled";
+    if (!recording || !fresh || !opts.onCantSend) return false;
+    reset(); // also clears the "no connection" message: the recording is safe now
+    opts.onCantSend(recording);
+    return true;
   }
 
   /** Was the last question for the caller's mobile number? */
@@ -406,12 +422,3 @@ async function fetchBase64(url: string): Promise<string> {
   return btoa(binary);
 }
 
-/** crypto.randomUUID is missing on plain-http pages, such as a phone opening a laptop's dev server. */
-function newId(): string {
-  if (crypto.randomUUID) return crypto.randomUUID();
-  const b = crypto.getRandomValues(new Uint8Array(16));
-  b[6] = (b[6] & 0x0f) | 0x40;
-  b[8] = (b[8] & 0x3f) | 0x80;
-  const hex = [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
-  return hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
-}

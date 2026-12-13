@@ -9,7 +9,7 @@ import { ProofPhoto } from './proof-photo.model.js';
 import { sameSpot } from './same-spot.js';
 import { NotifyService, type NotifyResult } from '../notify/notify.service.js';
 import { chooseDepartment, departmentOf, type DepartmentKey, type FiledFields, type Geo, type PhotoCheck } from '../assistant/departments.js';
-import { DOMAIN, type DomainFields } from '../assistant/domain.js';
+import { DOMAIN } from '../assistant/domain.js';
 
 const STATUS_TEXT: Record<TicketStatus, { hi: string; en: string }> = {
   open: { hi: 'दर्ज हो गई है', en: 'has been registered' },
@@ -38,7 +38,7 @@ export class TicketsService {
    * would cancel the whole transaction on the first clash.
    */
   async create(
-    fields: DomainFields,
+    fields: FiledFields,
     language: string | null,
     conversationId: string,
     transaction?: Transaction,

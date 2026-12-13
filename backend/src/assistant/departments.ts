@@ -50,6 +50,8 @@ export type FiledFields = DomainFields & {
   proofAt?: string;
   /** How often the citizen said it wasn't really fixed. */
   reopened?: number;
+  /** Recorded with no connection and filed without a read-back: the caller's exact words, and when they spoke. */
+  offline?: { heard: string; recordedAt: string };
 };
 
 const NAMES: Record<DepartmentKey, Name> = {

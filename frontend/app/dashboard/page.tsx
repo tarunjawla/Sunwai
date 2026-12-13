@@ -343,6 +343,8 @@ interface Extra {
   groupOf?: string;
   proofAt?: string;
   reopened?: number;
+  /** Recorded with no connection and filed without a read-back. */
+  offline?: { heard: string; recordedAt: string };
 }
 const extra = (t: Ticket) => t.fields as unknown as Extra;
 /** The first report of the same spot, or the complaint itself. */
@@ -365,7 +367,7 @@ interface ComplaintProps {
 }
 
 function Complaint({ ticket: t, now, open, saving, notify, onToggle, onNotify, onStatus, onDepartment, onResend, sameSpot, onProof }: ComplaintProps) {
-  const { geo, photo_check: check, proofAt, reopened } = extra(t);
+  const { geo, photo_check: check, proofAt, reopened, offline } = extra(t);
   const category = categoryOf(t.fields.category);
   const danger = isDangerous(t);
   const due = deadlineLine(t, now);
@@ -395,6 +397,7 @@ function Complaint({ ticket: t, now, open, saving, notify, onToggle, onNotify, o
             <span className="block text-sm font-medium text-stamp">{sameSpot.length + 1} people reported this spot</span>
           )}
           {Boolean(reopened) && t.status === "open" && <span className="block text-sm font-medium text-danger">Reopened: the citizen says it isn&apos;t fixed</span>}
+          {offline && <span className="block text-sm font-medium text-stamp">Filed offline: not read back to the caller{!place && ", no place"}{!t.phone && ", no number"}</span>}
         </span>
         <span className="flex items-start gap-2 text-sm whitespace-nowrap">
           <span className="text-right">
@@ -454,6 +457,15 @@ function Complaint({ ticket: t, now, open, saving, notify, onToggle, onNotify, o
               {geo.source === "map" ? "Pin placed by the caller" : "Phone's location"}:{" "}
               {[geo.address.road, geo.address.area, geo.address.ward && `ward ${geo.address.ward}`, geo.address.city, geo.address.postcode].filter(Boolean).join(", ")}
             </p>
+          )}
+          {offline && (
+            <div className="text-sm">
+              <p className="text-muted">
+                Recorded with no connection at {clock(offline.recordedAt)}, and filed by the phone when it was back online. Nobody read the details back, so check them
+                against the caller&apos;s own words:
+              </p>
+              <p className="mt-1 text-base">“{offline.heard}”</p>
+            </div>
           )}
           {sameSpot.length > 0 && <p className="text-sm">Also reported as {sameSpot.join(", ")}. Changing the status changes all of them.</p>}
           {t.photoUrl && <TicketPhoto path={t.photoUrl} />}
@@ -516,7 +528,7 @@ function Complaint({ ticket: t, now, open, saving, notify, onToggle, onNotify, o
           </div>
 
           <ol className="flex flex-col gap-1 text-sm">
-            <HistoryLine at={t.createdAt}>Filed by voice</HistoryLine>
+            <HistoryLine at={t.createdAt}>{offline ? "Filed by voice, from a recording kept offline" : "Filed by voice"}</HistoryLine>
             {t.events.map((e) => (
               <HistoryLine key={e.id} at={e.createdAt}>
                 {describe(e)}
@@ -553,6 +565,8 @@ function Select({ label, value, disabled, onChange, children }: SelectProps) {
     </label>
   );
 }
+
+const clock = (at: string) => new Date(at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 
 function Detail({ label, icon: Icon, children }: { label: string; icon?: typeof Phone; children: React.ReactNode }) {
   return (

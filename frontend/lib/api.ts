@@ -1,4 +1,5 @@
 import type { DepartmentKey } from "./departments";
+import type { Kept } from "./offlineQueue";
 
 export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
 
@@ -80,6 +81,15 @@ export interface TurnResponse extends Answer, Speech {
   /** The reply's later sentences, to voice while the first one plays. */
   laterSentences?: string[];
   timings: { llmMs: number; ttsMs: number };
+}
+
+/** What the server made of a recording that was kept offline. */
+export interface FiledOffline {
+  ticket: { id: string; reference: string; others: number };
+  /** The caller's words, as speech recognition wrote them. */
+  heard: string;
+  fields: { description: string | null; location: string | null; city: string | null; phone: string | null };
+  department: Department;
 }
 
 export type TicketStatus = "open" | "in_progress" | "resolved" | "rejected";
@@ -189,16 +199,38 @@ export const api = {
     ),
   /** For when live transcription isn't available: the whole recording at once. */
   /** `transcribe` mode gives a second, independent reading, used to double-check phone numbers. */
-  transcribe: (recording: Blob, mode: "codemix" | "transcribe" = "codemix") => {
+  transcribe: (recording: Blob, mode: "codemix" | "transcribe" = "codemix", timeoutMs = 35_000) => {
     const body = new FormData();
     body.append("file", recording, "speech.wav");
     body.append("mode", mode);
     return request<{ transcript: string }>("/speech/transcribe", {
       method: "POST",
       body,
-      timeoutMs: 35_000,
+      timeoutMs,
       repeatable: true,
     });
+  },
+  /** Can the server be reached right now? Asked before sending a saved recording into a dead connection. */
+  reachable: () =>
+    request<{ ok: boolean }>("/health", { timeoutMs: 5_000 }).then(
+      () => true,
+      // Any answer at all means there is a connection, even if part of the server is down.
+      (err) => err instanceof ApiError && err.status !== 0 && err.status !== 408,
+    ),
+  /** A complaint recorded with no connection. Safe to send twice: the server files one complaint per id. */
+  fileOffline: (kept: Kept) => {
+    const body = new FormData();
+    body.append("file", new Blob([kept.audio], { type: "audio/wav" }), "offline.wav");
+    if (kept.photo) body.append("photo", new Blob([kept.photo], { type: kept.photoType ?? "image/jpeg" }), "photo.jpg");
+    body.append("id", kept.id);
+    body.append("recordedAt", new Date(kept.recordedAt).toISOString());
+    if (kept.phone) body.append("phone", kept.phone);
+    if (kept.geo) {
+      body.append("lat", String(kept.geo.lat));
+      body.append("lng", String(kept.geo.lng));
+      if (kept.geo.accuracy !== null) body.append("accuracy", String(kept.geo.accuracy));
+    }
+    return request<FiledOffline>("/assistant/offline", { method: "POST", body, timeoutMs: 60_000 });
   },
   tickets: () => request<Ticket[]>("/tickets", { headers: passcodeHeader() }),
   updateStatus: (id: string, status: TicketStatus, notify: boolean) =>

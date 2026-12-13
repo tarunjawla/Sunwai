@@ -5,6 +5,7 @@ import Link from "next/link";
 import { ArrowUp, Check, Keyboard, Mic, Pencil, RotateCcw, Volume2, X } from "lucide-react";
 import { Logo } from "@/components/Logo";
 import { AddEvidence, type Located } from "@/components/AddEvidence";
+import { KeptOffline } from "@/components/KeptOffline";
 import { Receipt, type Fixable } from "@/components/Receipt";
 import { api, type Lookup, type PhotoCheck } from "@/lib/api";
 import { ShareReceipt } from "@/components/ShareReceipt";
@@ -12,6 +13,8 @@ import { VoiceBars } from "@/components/VoiceBars";
 import { sayIn, type Say } from "@/lib/language";
 import { useHoldToTalk } from "@/lib/useHoldToTalk";
 import { useConversation, type Phase } from "@/lib/useConversation";
+import type { Kept } from "@/lib/offlineQueue";
+import { useOfflineQueue } from "@/lib/useOfflineQueue";
 
 const EXAMPLES: [string, string][] = [
   ["“हमारी गली की streetlight तीन दिन से बंद है”", "“The streetlight in our lane has been off for three days”"],
@@ -26,7 +29,9 @@ const FIX: Record<Fixable, [string, string]> = {
 };
 
 export default function TalkPage() {
-  const talk = useConversation();
+  // A new complaint spoken with no connection is kept on the phone and sent when there is one.
+  const kept = useOfflineQueue();
+  const talk = useConversation({ onCantSend: (recording) => void kept.keepRecording(recording) });
   const { phase, last, heard, error } = talk;
   const [typing, setTyping] = useState(false);
 
@@ -78,6 +83,29 @@ export default function TalkPage() {
       <main
         className={`mx-auto flex w-full max-w-4xl flex-1 flex-col gap-4 px-4 pt-4 short:gap-3 short:pt-2 sideways:pb-4 ${hasDetails ? "md:grid md:grid-cols-[minmax(0,1fr)_22rem] md:items-start md:gap-10 md:pt-12 short:md:pt-4 sideways:flex" : ""}`}
       >
+        {/* During a conversation the receipts shrink to one line, so the question keeps the screen. */}
+        {kept.items.length > 0 && started && (
+          <p role="status" className="text-sm leading-snug text-muted md:col-span-full">
+            {keptInShort(kept.items, say)}
+          </p>
+        )}
+        {kept.items.length > 0 && !started && (
+          <div className="flex flex-col gap-3 md:col-span-full">
+            {/* Newest first: the one just saved is what the caller is looking for. */}
+            {[...kept.items].reverse().map((item) => (
+              <KeptOffline
+                key={item.id}
+                item={item}
+                say={say}
+                sending={kept.sending}
+                onPhone={(phone) => void kept.setPhone(item.id, phone)}
+                onPhoto={(file) => kept.addPhoto(item.id, file)}
+                onLocate={() => void kept.locate(item.id)}
+                onRemove={() => void kept.remove(item.id)}
+              />
+            ))}
+          </div>
+        )}
         {(hasDetails || lookup || (last && talk.locationAsk)) && (
           <div className="md:order-last sideways:order-none">
             {lookup && <StatusCard lookup={lookup} say={say} />}
@@ -138,7 +166,8 @@ export default function TalkPage() {
             )}
           </div>
         ) : (
-          <Welcome />
+          // A complaint kept offline is the news on this screen: the examples would push it away.
+          kept.items.length === 0 && <Welcome />
         )}
       </main>
 
@@ -194,6 +223,18 @@ function onScreen(reply: string, confirming: boolean): string {
   if (confirming) return sentences.at(-1)!;
   const spelledOut = /(\b\w\s){5}/; // "S U N 4 8 2 1 1 3"
   return sentences.filter((s) => !spelledOut.test(s)).join(" ") || reply;
+}
+
+/** Complaints kept offline, in one line. */
+function keptInShort(items: Kept[], say: Say): string {
+  const waiting = items.filter((item) => !item.filed && !item.failed).length;
+  const filed = items.flatMap((item) => item.filed?.reference ?? []).join(", ");
+  return [
+    waiting > 0 && say(`${waiting} शिकायत इस फ़ोन में सेव है, नेटवर्क आते ही दर्ज होगी`, `${waiting} saved on this phone, to be filed when the signal returns`),
+    filed && say(`ऑफ़लाइन सेव की गई शिकायत दर्ज हो गई: ${filed}`, `Filed from what was saved offline: ${filed}`),
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 function Welcome() {
