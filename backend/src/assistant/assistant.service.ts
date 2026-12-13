@@ -12,6 +12,9 @@ import { SarvamService } from '../speech/sarvam.service.js';
 import { TicketsService } from '../tickets/tickets.service.js';
 import { departmentOf, type Department, type FiledFields, type Geo } from './departments.js';
 import {
+  CONFIRMED,
+  REOPENED,
+  verdictOn,
   languageOfText,
   notFoundReply,
   spokenReference,
@@ -22,7 +25,8 @@ import {
   type FoundTicket,
   type StatusAnswer,
 } from './status-lookup.js';
-import type { DomainFields } from './domain.js';
+import { FieldsSchema, type DomainFields } from './domain.js';
+import { Geocoder } from '../geo/geocoder.service.js';
 
 export interface TurnResponse {
   conversationId: string;
@@ -33,7 +37,8 @@ export interface TurnResponse {
   /** Base64 audio clips, one per sentence; play them in order. */
   audio: string[];
   audioMimeType: string;
-  ticket: { id: string; reference: string } | null;
+  /** `others`: earlier complaints about the same spot that this one joined. */
+  ticket: { id: string; reference: string; others?: number } | null;
   /** Who usually handles this, once everything needed to tell is known. */
   department: Department | null;
   /** The answer to "what happened to my complaint?", for the screen. */
@@ -58,6 +63,7 @@ export class AssistantService {
     private readonly llm: LlmService,
     private readonly sarvam: SarvamService,
     private readonly tickets: TicketsService,
+    private readonly geocoder: Geocoder,
   ) {}
 
   private readonly queue = new QueuePerKey();
@@ -115,8 +121,14 @@ export class AssistantService {
     const result = checkTurn(convo, await this.understand(convo, text));
     const llmMs = Date.now() - started;
     // The AI never sees or returns the phone's location, so it is carried over here.
-    const geo = (convo.fields as FiledFields).geo;
-    if (geo) (result.fields as FiledFields).geo = geo;
+    const kept = convo.fields as FiledFields;
+    const out = result.fields as FiledFields;
+    if (kept.geo) out.geo = kept.geo;
+    if (kept.photo_check) {
+      out.photo_check = kept.photo_check;
+      // Danger seen in the photo outranks what the AI guessed from words.
+      if (kept.photo_check.danger) out.urgency = 'high';
+    }
     const agreed = convo.stage === 'confirming' && result.stage === 'confirmed';
 
     // All or nothing: a crash halfway can't leave a complaint filed that the
@@ -138,6 +150,7 @@ export class AssistantService {
       let reply = withPhone(result.reply, result.fields.phone, result.reply_language);
       // Speak the reference number so the user can note it down.
       if (ticket) {
+        if (ticket.others) reply += ` ${spokenOthers(ticket.others, result.reply_language)}`;
         if (department && department.key !== 'undecided') reply += ` ${spokenDepartment(department, result.reply_language)}`;
         reply += ` ${spokenReference(ticket.reference, result.reply_language)}`;
       }
@@ -160,15 +173,27 @@ export class AssistantService {
   /** "What happened to my complaint?": looked up and worded in code, with no AI. Null if the turn is about something else. */
   private async answerStatus(convo: Conversation, text: string, turnId?: string): Promise<Answer | null> {
     const lastTurn = convo.turns.at(-1);
-    const waiting = waitingForNumber(lastTurn?.role === 'assistant' ? lastTurn.text : undefined);
-    const free = !convo.fields.description || convo.stage === 'confirmed' || convo.stage === 'cancelled';
-    const query = statusQuery(text, { awaiting: waiting.awaiting, free });
-    if (!query) return null;
-
+    const lastReply = lastTurn?.role === 'assistant' ? lastTurn.text : undefined;
     const lang = convo.language ? langOf(convo.language) : languageOfText(text);
     let reply = STATUS_ASK[lang];
     let lookup: StatusAnswer | null = null;
-    if (query !== 'ask') {
+
+    // Straight after "is it really fixed?"
+    const verdict = verdictOn(lastReply, text);
+    const waiting = waitingForNumber(lastReply);
+    const free = !convo.fields.description || convo.stage === 'confirmed' || convo.stage === 'cancelled';
+    const query = verdict ? null : statusQuery(text, { awaiting: waiting.awaiting, free });
+    if (!verdict && !query) return null;
+
+    if (verdict) {
+      try {
+        if (verdict.fixed) await this.tickets.confirmedByCitizen(verdict.reference);
+        else await this.tickets.reopenByCitizen(verdict.reference);
+        reply = (verdict.fixed ? CONFIRMED : REOPENED)[lang];
+      } catch {
+        reply = notFoundReply(1, lang);
+      }
+    } else if (query !== 'ask' && query) {
       const found = 'nothing' in query ? [] : await this.tickets.findForStatus(query);
       if (found.length) ({ reply, lookup } = statusReply(found as FoundTicket[], 'phone' in query, lang));
       else reply = notFoundReply(waiting.misses, lang);
@@ -195,19 +220,53 @@ export class AssistantService {
     });
   }
 
-  /** A photo of the problem, from the phone's camera. */
+  /**
+   * A photo of the problem, from the phone's camera. The AI checks it against
+   * what was said: a mismatch is shown to the caller, and visible danger marks
+   * the complaint as dangerous. The photo is kept even if the check fails.
+   */
   async addPhoto(conversationId: string, mime: string, data: Buffer) {
     const convo = await this.recent(conversationId);
     await this.tickets.savePhoto(convo.id, convo.ticketId, mime, data);
-    return { ok: true };
+    const check = await this.llm.checkPhoto(data, mime, convo.fields);
+    if (check) {
+      // In the same queue as spoken turns, so neither overwrites the other's details.
+      await this.queue.run(conversationId, async () => {
+        const now = await this.recent(conversationId);
+        const fields = { ...now.fields, photo_check: check, ...(check.danger && { urgency: 'high' as const }) };
+        await now.update({ fields: fields as FiledFields });
+        if (now.ticketId) await this.tickets.setPhotoCheck(now.ticketId, check);
+      });
+    }
+    return { ok: true, check };
   }
 
-  /** The phone's location, shared by the caller with one tap. */
+  /**
+   * The phone's location, from GPS or a pin the caller dragged. The map's address
+   * is looked up and fills the PIN code and city if the caller hasn't said them.
+   */
   async addLocation(conversationId: string, geo: Geo) {
-    const convo = await this.recent(conversationId);
-    await convo.update({ fields: { ...convo.fields, geo } as FiledFields });
-    if (convo.ticketId) await this.tickets.setGeo(convo.ticketId, geo);
-    return { ok: true };
+    await this.recent(conversationId);
+    const address = await this.geocoder.reverse(geo.lat, geo.lng);
+    return this.queue.run(conversationId, async () => {
+      const convo = await this.recent(conversationId);
+      const filled: Partial<DomainFields> = {};
+      if (address?.postcode && !convo.fields.pincode) filled.pincode = address.postcode;
+      if (address?.city && !convo.fields.city) filled.city = address.city;
+      const details = { geo: { ...geo, address }, ...filled };
+      await convo.update({ fields: { ...convo.fields, ...details } as FiledFields });
+      if (convo.ticketId) await this.tickets.addDetails(convo.ticketId, details);
+      return { ok: true, address, filled };
+    });
+  }
+
+  proofOf(reference: string) {
+    return this.tickets.proofOf(reference.toUpperCase());
+  }
+
+  /** Where a spoken place is, to open the map there. */
+  findPlace(query: string) {
+    return this.geocoder.search(query);
   }
 
   private async recent(conversationId: string) {
@@ -224,11 +283,11 @@ export class AssistantService {
    */
   private async file(convo: Conversation, result: TurnResult, transaction: Transaction) {
     const filed = convo.ticketId ? await this.tickets.get(convo.ticketId) : null;
-    const { id, reference } =
-      filed && sameComplaint(filed.fields, result.fields)
-        ? filed
-        : await this.tickets.create(result.fields, result.reply_language, convo.id, transaction);
-    return { id, reference };
+    if (filed && sameComplaint(filed.fields, result.fields)) return { id: filed.id, reference: filed.reference };
+    const made = await this.tickets.create(result.fields, result.reply_language, convo.id, transaction);
+    const first = made.fields.groupOf;
+    const others = first ? (await this.tickets.groupSize(first, transaction)) - 1 : 0;
+    return { id: made.id, reference: made.reference, others };
   }
 
   private async speak(reply: string, language: string): Promise<string[]> {
@@ -246,7 +305,7 @@ export class AssistantService {
   private async understand(convo: Conversation, text: string): Promise<TurnResult> {
     try {
       return await retryOnce(() =>
-        this.llm.runTurn(convo.turns, withoutGeo(convo.fields), convo.stage, text, convo.language),
+        this.llm.runTurn(convo.turns, spokenFields(convo.fields), convo.stage, text, convo.language),
       );
     } catch (err) {
       if (err instanceof ServiceUnavailableException) throw err; // no key: a setup problem, say so
@@ -270,10 +329,16 @@ function withPhone(reply: string, phone: string | null | undefined, language: st
   return reply.replace(/\{phone\}/g, spokenDigits(phone ?? '', language));
 }
 
-/** The AI only needs what was said, not coordinates. */
-function withoutGeo(fields: Partial<FiledFields>): Partial<DomainFields> {
-  const { geo: _geo, ...rest } = fields;
-  return rest;
+/** The AI gets only the details it fills in, not coordinates or photo checks. */
+function spokenFields(fields: Partial<FiledFields>): Partial<DomainFields> {
+  return Object.fromEntries(Object.entries(fields).filter(([key]) => key in FieldsSchema.shape)) as Partial<DomainFields>;
+}
+
+/** Said after filing when the complaint joined others about the same spot. Nothing is promised beyond what the dashboard shows. */
+function spokenOthers(others: number, language: string): string {
+  return language.startsWith('en')
+    ? `${others === 1 ? 'One other person has' : `${others} other people have`} already reported this spot. Your complaint is grouped with theirs, so officials can see how many people it affects.`
+    : `इसी जगह के लिए पहले से ${others === 1 ? 'एक व्यक्ति शिकायत कर चुका है' : `${others} लोग शिकायत कर चुके हैं`}। आपकी शिकायत उनके साथ जोड़ दी गई है, ताकि अधिकारियों को दिखे कि कितने लोग परेशान हैं।`;
 }
 
 function settledDepartment(stage: Conversation['stage'], fields: Partial<DomainFields>): Department | null {

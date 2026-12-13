@@ -6,12 +6,14 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Query,
+  StreamableFile,
   UploadedFile,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { IsBoolean, IsLatitude, IsLongitude, IsNumber, IsOptional, IsString, IsUUID, Max, MaxLength, Min, MinLength } from 'class-validator';
+import { IsBoolean, IsIn, IsLatitude, IsLongitude, IsNumber, IsOptional, IsString, IsUUID, Max, MaxLength, Min, MinLength } from 'class-validator';
 import { PER_IP, rateLimit, rateLimitPerConversation } from '../common/rate-limit.js';
 import { AssistantService } from './assistant.service.js';
 
@@ -49,6 +51,10 @@ class LocationDto {
   @Min(0)
   @Max(100_000)
   accuracy?: number;
+
+  @IsOptional()
+  @IsIn(['gps', 'map'])
+  source?: 'gps' | 'map';
 }
 
 // A person speaks a few turns a minute; 20 per conversation leaves plenty of room.
@@ -74,7 +80,22 @@ export class AssistantController {
 
   @Post('conversations/:id/location')
   location(@Param('id', ParseUUIDPipe) id: string, @Body() dto: LocationDto) {
-    return this.assistant.addLocation(id, { lat: dto.lat, lng: dto.lng, accuracy: dto.accuracy ?? null });
+    return this.assistant.addLocation(id, { lat: dto.lat, lng: dto.lng, accuracy: dto.accuracy ?? null, source: dto.source ?? 'gps' });
+  }
+
+  /** Where to open the map: a spoken place, such as "Malviya Nagar, Jaipur". */
+  @Get('places')
+  async place(@Query('q') q?: string) {
+    if (!q || q.length > 200) throw new BadRequestException('Send a place as ?q=');
+    return { place: await this.assistant.findPlace(q) };
+  }
+
+  /** The photo an official added when marking a complaint fixed. Open to anyone with the complaint number. */
+  @Get('proof/:reference')
+  async proof(@Param('reference') reference: string) {
+    if (!/^SUN-\d{6}$/i.test(reference)) throw new BadRequestException('Not a complaint number');
+    const proof = await this.assistant.proofOf(reference);
+    return new StreamableFile(proof.data, { type: proof.mime });
   }
 
   @Get('conversations/:id')

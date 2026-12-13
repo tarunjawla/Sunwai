@@ -4,9 +4,9 @@ import { useState, type ButtonHTMLAttributes, type FormEvent } from "react";
 import Link from "next/link";
 import { ArrowUp, Check, Keyboard, Mic, Pencil, RotateCcw, Volume2, X } from "lucide-react";
 import { Logo } from "@/components/Logo";
-import { AddEvidence } from "@/components/AddEvidence";
+import { AddEvidence, type Located } from "@/components/AddEvidence";
 import { Receipt, type Fixable } from "@/components/Receipt";
-import type { Lookup } from "@/lib/api";
+import { api, type Lookup, type PhotoCheck } from "@/lib/api";
 import { ShareReceipt } from "@/components/ShareReceipt";
 import { VoiceBars } from "@/components/VoiceBars";
 import { sayIn, type Say } from "@/lib/language";
@@ -41,10 +41,11 @@ export default function TalkPage() {
   // Not on a filed receipt: a stray touch there would clear it.
   const hold = useHoldToTalk({ press: talk.onPress, release: talk.onRelease, tap: onTap, enabled: !typing && !(filed && phase !== "listening") });
   // The photo and location belong to one conversation, so a new one starts without them.
-  const [extras, setExtras] = useState<{ id: string; photo: string | null; located: boolean } | null>(null);
+  type Extras = { photo: string | null; check: PhotoCheck | null; located: Located | null };
+  const [extras, setExtras] = useState<(Extras & { id: string }) | null>(null);
   const mine = extras && extras.id === last?.conversationId ? extras : null;
-  const setExtra = (change: { photo?: string; located?: boolean }) =>
-    last && setExtras({ id: last.conversationId, photo: mine?.photo ?? null, located: mine?.located ?? false, ...change });
+  const setExtra = (change: Partial<Extras>) =>
+    last && setExtras({ id: last.conversationId, photo: mine?.photo ?? null, check: mine?.check ?? null, located: mine?.located ?? null, ...change });
   // Details can be changed by tapping them until the complaint is filed.
   const canFix = !filed && !typing && (last?.stage === "collecting" || last?.stage === "confirming") && phase !== "thinking" && phase !== "opening";
   const lookup = last?.lookup ?? null;
@@ -86,6 +87,7 @@ export default function TalkPage() {
                 say={say}
                 onFix={canFix ? (what) => talk.sendText(say(...FIX[what])) : undefined}
                 photo={mine?.photo}
+                check={mine?.check}
                 located={mine?.located}
               />
             )}
@@ -95,11 +97,21 @@ export default function TalkPage() {
                 say={say}
                 photoAdded={Boolean(mine?.photo)}
                 located={Boolean(mine?.located)}
-                onPhoto={(photo) => setExtra({ photo })}
-                onLocated={() => setExtra({ located: true })}
+                spokenPlaces={[
+                  [last.fields.location, last.fields.city].filter(Boolean).join(", "),
+                  [last.fields.location?.split(",").at(-1)?.trim(), last.fields.city].filter(Boolean).join(", "),
+                  last.fields.city ?? "",
+                ].filter(Boolean)}
+                onPhoto={(photo, check) => setExtra({ photo, check })}
+                onLocated={(located) => setExtra({ located })}
               />
             )}
             {filed && <ShareReceipt answer={last} say={say} />}
+            {filed && Boolean(filed.others) && (
+              <p className="mt-1 px-4 text-base leading-snug font-medium">
+                {say(`इसी जगह की ${filed.others! + 1} शिकायतें एक साथ जोड़ी गईं।`, `${filed.others! + 1} reports of this spot are now grouped together.`)}
+              </p>
+            )}
             {filed && last.fields.phone && (
               <p className="mt-1 px-4 text-base leading-snug text-muted">
                 {say("स्थिति बदलने पर आपको इसी नंबर पर SMS आएगा।", "You'll get an SMS on this number when its status changes.")}
@@ -328,6 +340,16 @@ function StatusCard({ lookup, say }: { lookup: Lookup; say: Say }) {
         {say(`${filed} को दर्ज`, `Filed on ${filed}`)}
         {lookup.department.key !== "undecided" && ` · ${say(lookup.department.hi, lookup.department.en)}`}
       </p>
+      {lookup.proof && (
+        <>
+          {/* eslint-disable-next-line @next/next/no-img-element -- served by the API, not a page asset */}
+          <img src={api.proofUrl(lookup.reference)} alt={say("ठीक होने की फ़ोटो", "Photo of the fix")} className="mt-3 h-32 w-auto max-w-full rounded-md object-cover" />
+          <p className="mt-1 text-sm text-muted">{say("अधिकारियों की लगाई ठीक होने की फ़ोटो", "Photo of the fix, from the officials")}</p>
+        </>
+      )}
+      {lookup.status === "resolved" && (
+        <p className="mt-2 text-base font-medium">{say("ठीक नहीं हुआ? बोलिए \"नहीं हुआ\"", "Not fixed? Say \"not fixed\"")}</p>
+      )}
       {lookup.count > 1 && (
         <p className="mt-1 text-sm text-muted">{say(`इस नंबर से कुल ${lookup.count} शिकायतें, ये सबसे नई है`, `${lookup.count} complaints from this number; this is the newest`)}</p>
       )}

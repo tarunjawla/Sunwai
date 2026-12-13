@@ -24,6 +24,24 @@ const TurnResultSchema = z.object({
 
 export type TurnResult = z.infer<typeof TurnResultSchema>;
 
+const PhotoCheckSchema = z.object({
+  matches: z
+    .enum(['yes', 'no', 'unclear'])
+    .describe('Does the photo show the problem described? unclear if nothing was described yet or the photo is too unclear'),
+  shows: z.string().describe('What the photo shows, in a few plain English words'),
+  hazards: z
+    .array(z.string())
+    .describe(
+      'Clear risks of injury you can actually see, in short English words: e.g. "open manhole", "exposed live wire", ' +
+        '"fire", "deep water on the road", "collapsing wall", "near a school". An ordinary pothole, crack or litter is not one. Empty if none',
+    ),
+  danger: z
+    .boolean()
+    .describe('true only if something in the photo could seriously hurt someone soon. An ordinary pothole or uncollected garbage is false'),
+  note_hi: z.string().describe('One short Hindi sentence for the caller, in Devanagari, only if the photo does not match: what it seems to show and whether it is the right photo. Empty otherwise'),
+  note_en: z.string().describe('The same sentence in English. Empty otherwise'),
+});
+
 // Kept byte-stable so prompt caching works across calls.
 const SYSTEM_PROMPT = `You are the voice assistant for "${DOMAIN.name}". Purpose: ${DOMAIN.purpose}
 
@@ -86,6 +104,20 @@ export class LlmService {
     }
   }
 
+  /** See checkPhotoWith. Failures are logged and return null: the photo is kept either way. */
+  async checkPhoto(photo: Buffer, mime: string, described: { category?: string | null; description?: string | null }) {
+    if (!this.hasKey || !/^image\/(jpeg|png|webp)$/.test(mime)) return null;
+    const started = Date.now();
+    try {
+      const check = await checkPhotoWith(this.client, this.model, photo, mime as 'image/jpeg', described);
+      this.logger.log(`Photo check took ${Date.now() - started} ms`);
+      return check;
+    } catch (err) {
+      this.logger.warn(`Photo check failed: ${(err as Error).message}`);
+      return null;
+    }
+  }
+
   async runTurn(
     history: Turn[],
     known: Partial<DomainFields>,
@@ -131,6 +163,40 @@ export class LlmService {
     }
     return response.parsed_output;
   }
+}
+
+/** Looks at the caller's photo next to what they described. Null if the AI can't be reached. */
+export async function checkPhotoWith(
+  client: Anthropic,
+  model: string,
+  photo: Buffer,
+  mime: 'image/jpeg' | 'image/png' | 'image/webp',
+  described: { category?: string | null; description?: string | null },
+) {
+  const response = await client.messages.parse(
+    {
+      model,
+      max_tokens: 1000,
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'image', source: { type: 'base64', media_type: mime, data: photo.toString('base64') } },
+            {
+              type: 'text',
+              text:
+                'A citizen filing a civic complaint took this photo. ' +
+                `What they described so far: ${described.description ? `"${described.description}" (category: ${described.category ?? 'unknown'})` : 'nothing yet'}. ` +
+                'Say what the photo shows, list only dangers you can actually see, and say whether it matches what they described. Do not guess beyond the photo.',
+            },
+          ],
+        },
+      ],
+      output_config: { format: zodOutputFormat(PhotoCheckSchema), effort: 'low' },
+    },
+    { timeout: 20_000 },
+  );
+  return response.parsed_output ?? null;
 }
 
 function emptyFields(): Record<string, null> {

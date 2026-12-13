@@ -20,7 +20,8 @@ export interface Answer {
   stage: Stage;
   fields: Record<string, string | null>;
   replyLanguage: string;
-  ticket: { id: string; reference: string } | null;
+  /** `others`: earlier complaints about the same spot that this one joined. */
+  ticket: { id: string; reference: string; others?: number } | null;
   /** Null until everything needed to tell is known. */
   department: Department | null;
   /** The answer to "what happened to my complaint?". */
@@ -34,6 +35,8 @@ export interface Lookup {
   department: Department;
   filedAt: string;
   count: number;
+  /** An official added a photo of the fix. */
+  proof: boolean;
 }
 
 /** Where the caller's phone was, if they shared it. */
@@ -41,6 +44,27 @@ export interface Geo {
   lat: number;
   lng: number;
   accuracy: number | null;
+  source?: "gps" | "map";
+  address?: PlaceAddress | null;
+}
+
+/** What the map knows about a point. */
+export interface PlaceAddress {
+  road: string | null;
+  area: string | null;
+  ward: string | null;
+  city: string | null;
+  postcode: string | null;
+}
+
+/** What the AI saw in the caller's photo. */
+export interface PhotoCheck {
+  matches: "yes" | "no" | "unclear";
+  shows: string;
+  hazards: string[];
+  danger: boolean;
+  note_hi: string;
+  note_en: string;
 }
 
 export interface Speech {
@@ -59,7 +83,7 @@ export type TicketStatus = "open" | "in_progress" | "resolved" | "rejected";
 /** Something that happened after filing. "message" is an SMS or WhatsApp to the citizen. */
 export interface TicketEvent {
   id: string;
-  kind: "status" | "message" | "department";
+  kind: "status" | "message" | "department" | "proof" | "citizen";
   status: TicketStatus;
   channel: string | null;
   ok: boolean | null;
@@ -181,14 +205,22 @@ export const api = {
   addPhoto: (conversationId: string, photo: Blob) => {
     const body = new FormData();
     body.append("file", photo, "photo.jpg");
-    return request<{ ok: true }>(`/assistant/conversations/${conversationId}/photo`, { method: "POST", body, timeoutMs: 45_000 });
+    return request<{ ok: true; check: PhotoCheck | null }>(`/assistant/conversations/${conversationId}/photo`, { method: "POST", body, timeoutMs: 45_000 });
   },
   addLocation: (conversationId: string, geo: Geo) =>
-    request<{ ok: true }>(`/assistant/conversations/${conversationId}/location`, {
+    request<{ ok: true; address: PlaceAddress | null; filled: { pincode?: string; city?: string } }>(`/assistant/conversations/${conversationId}/location`, {
       method: "POST",
       body: JSON.stringify(geo),
       repeatable: true,
     }),
+  findPlace: (q: string) => request<{ place: { lat: number; lng: number } | null }>(`/assistant/places?q=${encodeURIComponent(q)}`, { repeatable: true, timeoutMs: 10_000 }),
+  /** Anyone with the complaint number may see the photo of its fix. */
+  proofUrl: (reference: string) => `${API_URL}/api/assistant/proof/${reference}`,
+  addProof: (id: string, photo: Blob) => {
+    const body = new FormData();
+    body.append("file", photo, "fixed.jpg");
+    return request<{ ok: true }>(`/tickets/${id}/proof`, { method: "POST", body, headers: passcodeHeader(), timeoutMs: 45_000 });
+  },
   /** Photos need the passcode, so they are fetched rather than linked. */
   ticketPhoto: async (path: string) => {
     const res = await fetch(`${API_URL}/api${path}`, { headers: passcodeHeader() });

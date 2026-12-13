@@ -15,7 +15,7 @@ export class TicketEvent extends Model {
 
   /** status, department: an official changed it. message: we tried to tell the citizen. */
   @Column(DataType.STRING)
-  declare kind: 'status' | 'message' | 'department';
+  declare kind: 'status' | 'message' | 'department' | 'proof' | 'citizen';
 
   /** The status set, or the one it had when the message or department change happened. */
   @Column(DataType.STRING)

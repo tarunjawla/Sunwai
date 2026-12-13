@@ -15,6 +15,7 @@ function setup(convo: object = {}) {
   const tickets = {
     create: vi.fn(async (f: DomainFields) => ({ id: 't-new', reference: 'SUN-222222', fields: f })),
     get: vi.fn(async () => ({ id: 't-old', reference: 'SUN-111111', fields })),
+    groupSize: vi.fn(async () => 1),
   };
   const sarvam = { synthesizeSentences: vi.fn().mockResolvedValue([Buffer.from('a')]), ttsMimeType: 'audio/mpeg' };
   const receipts = new Map<string, object>();
@@ -23,7 +24,7 @@ function setup(convo: object = {}) {
     create: async (r: { turnId: string }) => receipts.set(r.turnId, r),
   };
   const sequelize = { transaction: (work: (t: object) => unknown) => work({}) };
-  const service = new AssistantService({ findByPk: async () => row, sequelize } as never, receiptModel as never, llm as never, sarvam as never, tickets as never);
+  const service = new AssistantService({ findByPk: async () => row, sequelize } as never, receiptModel as never, llm as never, sarvam as never, tickets as never, {} as never);
   return { row, llm, tickets, sarvam, service, say: (text: string, turnId?: string) => service.turn('c1', text, true, turnId) };
 }
 
@@ -32,6 +33,15 @@ describe('AssistantService', () => {
     const t = setup();
     expect((await t.say('yes')).ticket?.reference).toBe('SUN-222222');
     expect(t.tickets.create).toHaveBeenCalledOnce();
+  });
+
+  it('tells the caller when others already reported the same spot', async () => {
+    const t = setup();
+    t.tickets.create.mockImplementationOnce(async (f: DomainFields) => ({ id: 't-new', reference: 'SUN-222222', fields: { ...f, groupOf: 'SUN-100000' } }));
+    t.tickets.groupSize.mockResolvedValueOnce(4);
+    const answer = await t.say('yes');
+    expect(answer.ticket).toMatchObject({ others: 3 });
+    expect(answer.reply).toContain('3 other people have already reported this spot');
   });
 
   it('names the department, but only once the complaint is complete', async () => {

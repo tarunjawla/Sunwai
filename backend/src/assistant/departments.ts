@@ -1,4 +1,5 @@
 import type { DomainFields } from './domain.js';
+import type { PlaceAddress } from '../geo/geocoder.service.js';
 
 /**
  * Which department a complaint belongs to. Decided here, not by the AI: the AI
@@ -23,9 +24,33 @@ export interface Geo {
   lat: number;
   lng: number;
   accuracy: number | null;
+  /** 'gps' from the phone, 'map' when the caller placed the pin themselves. */
+  source?: 'gps' | 'map';
+  address?: PlaceAddress | null;
 }
 
-export type FiledFields = DomainFields & { department?: DepartmentKey; geo?: Geo };
+/** What the AI saw in the caller's photo. */
+export interface PhotoCheck {
+  /** Does the photo show the problem described? 'unclear' before anything was described. */
+  matches: 'yes' | 'no' | 'unclear';
+  shows: string;
+  hazards: string[];
+  danger: boolean;
+  note_hi: string;
+  note_en: string;
+}
+
+export type FiledFields = DomainFields & {
+  department?: DepartmentKey;
+  geo?: Geo;
+  photo_check?: PhotoCheck;
+  /** Reference of the first complaint about the same spot, on every later one. */
+  groupOf?: string;
+  /** When an official added a photo of the fix. */
+  proofAt?: string;
+  /** How often the citizen said it wasn't really fixed. */
+  reopened?: number;
+};
 
 const NAMES: Record<DepartmentKey, Name> = {
   nhai: { hi: 'NHAI', en: 'NHAI' },
