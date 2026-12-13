@@ -77,6 +77,8 @@ export interface Speech {
 
 export interface TurnResponse extends Answer, Speech {
   reply: string;
+  /** The reply's later sentences, to voice while the first one plays. */
+  laterSentences?: string[];
   timings: { llmMs: number; ttsMs: number };
 }
 
@@ -176,7 +178,7 @@ export const api = {
   turn: (text: string, turnId: string, conversationId?: string, heardAgain?: string) =>
     request<TurnResponse>("/assistant/turn", {
       method: "POST",
-      body: JSON.stringify({ text, turnId, conversationId, heardAgain }),
+      body: JSON.stringify({ text, turnId, conversationId, heardAgain, firstVoiceOnly: true }),
       timeoutMs: 25_000,
       repeatable: true,
     }),
@@ -216,6 +218,13 @@ export const api = {
       method: "POST",
       body: JSON.stringify(geo),
       repeatable: true,
+    }),
+  speak: (text: string, languageCode: string) =>
+    request<{ audioBase64: string; mimeType: string }>("/speech/speak", {
+      method: "POST",
+      body: JSON.stringify({ text, languageCode }),
+      repeatable: true,
+      timeoutMs: 10_000,
     }),
   findPlace: (q: string) => request<{ place: { lat: number; lng: number } | null }>(`/assistant/places?q=${encodeURIComponent(q)}`, { repeatable: true, timeoutMs: 10_000 }),
   /** Anyone with the complaint number may see the photo of its fix. */

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, ApiError, type Answer, type Speech } from "./api";
+import { api, ApiError, type Answer, type Speech, type TurnResponse } from "./api";
 import { languageOf, momentOf, PHRASES, pickOther, recordingOf, type Moment } from "./phrases";
 import type { Lang } from "./language";
 import { useLiveTranscription } from "./useLiveTranscription";
@@ -86,7 +86,7 @@ export function useConversation() {
 
   /** Says something that fits what was just asked and answered. */
   function acknowledge(said: string) {
-    player.stop();
+    hush();
     const lang = last ? (last.replyLanguage.startsWith("en") ? "en" : "hi") : languageOf(said);
     const moment = momentOf(last, reply, said);
     const text = pickOther(PHRASES[moment][lang], lastPhrase.current);
@@ -94,6 +94,39 @@ export function useConversation() {
     setPhrase(text);
     const clip = recordings.current.get(recordingOf(lang, moment, text));
     if (clip) player.play([clip], "audio/mpeg");
+  }
+
+  // Goes up whenever playback is stopped, so voice still arriving for an old reply is dropped.
+  const replyToken = useRef(0);
+  function hush() {
+    replyToken.current++;
+    player.stop();
+  }
+
+  /**
+   * Plays the first sentence at once and voices the rest while it plays, in
+   * order. The mic opens after the last one, as with a whole reply.
+   */
+  function speakInParts(res: TurnResponse) {
+    const later = res.laterSentences ?? [];
+    if (!later.length) return speak(res, res.audio);
+    const token = ++replyToken.current;
+    const expectsAnswer = (res.stage === "collecting" || res.stage === "confirming") && !res.action;
+    player.play(res.audio, res.audioMimeType);
+    const coming = later.map((sentence) => api.speak(sentence, res.replyLanguage).catch(() => null));
+    void (async () => {
+      const clips = [...res.audio];
+      for (const next of coming) {
+        const clip = await next;
+        if (token !== replyToken.current) return; // interrupted, or a new turn began
+        if (clip) {
+          clips.push(clip.audioBase64);
+          player.play([clip.audioBase64], res.audioMimeType);
+        }
+      }
+      setSpeech({ ...res, audio: clips }); // so "Hear it again" plays all of it
+      if (expectsAnswer) player.then(() => void actions.current.listen());
+    })();
   }
 
   function setUnanswered(turn: Turn | null) {
@@ -131,7 +164,7 @@ export function useConversation() {
       setReply(res.reply);
       fetchPhrases([res.replyLanguage.startsWith("en") ? "en" : "hi"]);
       setSpeech(res);
-      speak(res, res.audio);
+      speakInParts(res);
       if (res.action) setLocationAsk({ kind: res.action, id: Date.now() });
     } catch (err) {
       if (unanswered.current !== turn) return;
@@ -196,7 +229,7 @@ export function useConversation() {
   function reset() {
     visit.current++;
     endPress();
-    player.stop();
+    hush();
     mic.cancel();
     conversationId.current = undefined;
     setUnanswered(null);
@@ -260,7 +293,7 @@ export function useConversation() {
     if (mic.state === "listening") {
       await finish();
     } else if (mic.state === "idle") {
-      player.stop(); // let the user interrupt the assistant
+      hush(); // let the user interrupt the assistant
       setError(null);
       await mic.start();
     }
@@ -285,7 +318,7 @@ export function useConversation() {
     setHolding(true);
     press.current = { at: performance.now(), opening };
     if (opening) {
-      player.stop();
+      hush();
       setError(null);
       void mic.start();
     }

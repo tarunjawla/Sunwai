@@ -8,7 +8,7 @@ import { LlmService, type TurnResult } from './llm.service.js';
 import { SAY_AGAIN, askNumberAgain, checkTurn, langOf, numbersDisagree } from './filing-checks.js';
 import { QueuePerKey } from '../common/queue-per-key.js';
 import { retryOnce } from '../common/retry.js';
-import { SarvamService } from '../speech/sarvam.service.js';
+import { SarvamService, splitSentences } from '../speech/sarvam.service.js';
 import { TicketsService } from '../tickets/tickets.service.js';
 import { departmentOf, type Department, type FiledFields, type Geo } from './departments.js';
 import {
@@ -27,6 +27,7 @@ import {
 } from './status-lookup.js';
 import { FieldsSchema, type DomainFields } from './domain.js';
 import { Geocoder } from '../geo/geocoder.service.js';
+import { FILED, isPlainYes } from './quick-yes.js';
 import { locationReply, locationRequest, type LocationRequest } from './location-request.js';
 
 export interface TurnResponse {
@@ -38,6 +39,8 @@ export interface TurnResponse {
   /** Base64 audio clips, one per sentence; play them in order. */
   audio: string[];
   audioMimeType: string;
+  /** With `firstVoiceOnly`: the reply's later sentences, for the app to voice while the first one plays. */
+  laterSentences?: string[];
   /** `others`: earlier complaints about the same spot that this one joined. */
   ticket: { id: string; reference: string; others?: number } | null;
   /** Who usually handles this, once everything needed to tell is known. */
@@ -77,17 +80,27 @@ export class AssistantService {
    * returns the first answer.
    */
   /** `heardAgain`: the same recording transcribed a second way, sent when the caller was asked for their number. */
-  async turn(conversationId: string | undefined, text: string, speak = true, turnId?: string, heardAgain?: string): Promise<TurnResponse> {
+  /** `firstVoiceOnly`: voice just the first sentence, so the caller hears it sooner; see laterSentences. */
+  async turn(
+    conversationId: string | undefined,
+    text: string,
+    speak = true,
+    turnId?: string,
+    heardAgain?: string,
+    firstVoiceOnly = false,
+  ): Promise<TurnResponse> {
     const answer = await this.queue.run(conversationId ?? turnId ?? randomUUID(), async () => {
       const receipt = turnId ? await this.receipts.findByPk(turnId) : null;
       return receipt ? (receipt.answer as Answer) : this.handle(conversationId, text, turnId, heardAgain);
     });
 
     const started = Date.now();
-    const audio = speak ? await this.speak(answer.reply, answer.replyLanguage) : [];
+    const [first, ...later] = firstVoiceOnly ? splitSentences(answer.reply) : [answer.reply];
+    const audio = speak ? await this.speak(first ?? '', answer.replyLanguage) : [];
     return {
       ...answer,
       audio,
+      ...(firstVoiceOnly && speak && { laterSentences: later }),
       audioMimeType: this.sarvam.ttsMimeType,
       timings: { ...answer.timings, ttsMs: Date.now() - started },
     };
@@ -133,7 +146,9 @@ export class AssistantService {
     }
 
     const started = Date.now();
-    const result = checkTurn(convo, await this.understand(convo, text));
+    // A plain yes to the read-back is filed by code; checkTurn still verifies everything.
+    const quickYes = convo.stage === 'confirming' && isPlainYes(text);
+    const result = checkTurn(convo, quickYes ? this.yes(convo) : await this.understand(convo, text));
     const llmMs = Date.now() - started;
     // The AI never sees or returns the phone's location, so it is carried over here.
     const kept = convo.fields as FiledFields;
@@ -337,6 +352,12 @@ export class AssistantService {
       this.logger.warn(`TTS failed: ${(err as Error).message}`);
       return [];
     }
+  }
+
+  /** The turn the AI would give for a plain yes, without asking it. */
+  private yes(convo: Conversation): TurnResult {
+    const lang = langOf(convo.language);
+    return { fields: convo.fields as DomainFields, stage: 'confirmed', reply: FILED[lang], reply_language: lang === 'en' ? 'en-IN' : 'hi-IN' };
   }
 
   /** Asks the AI what was meant. If it fails twice, asks the user to repeat and changes nothing else. */
