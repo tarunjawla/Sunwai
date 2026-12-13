@@ -1,5 +1,6 @@
 import type { DomainFields } from './domain.js';
 import type { PlaceAddress } from '../geo/geocoder.service.js';
+import { WORDING, type Lang } from './wording/index.js';
 
 /**
  * Which department a complaint belongs to. Decided here, not by the AI: the AI
@@ -117,4 +118,17 @@ export function departmentOf(fields: Partial<FiledFields>): Department {
   const key = fields.department ?? chooseDepartment(fields);
   const local = LOCAL_NAMES.find(({ city }) => city.test(fields.city ?? ''))?.names[key];
   return { key, ...(local ?? NAMES[key]) };
+}
+
+/**
+ * What to call a department when speaking. Local names (BESCOM, Delhi Jal Board)
+ * exist in Hindi and English only; in other languages the English one is used,
+ * which is what people there call those offices anyway.
+ */
+export function departmentName(department: Department, lang: Lang): string {
+  if (lang === 'hi') return department.hi;
+  const english = department.en.replace(/ \(.*\)/, '');
+  if (lang === 'en' || department.en !== NAMES[department.key].en) return english;
+  const names: Partial<Record<DepartmentKey, string>> = WORDING[lang].departments;
+  return names[department.key] ?? english;
 }

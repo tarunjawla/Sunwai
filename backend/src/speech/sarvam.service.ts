@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { retryOnce } from '../common/retry.js';
+import { knownLanguage } from './spoken-language.js';
 
 const SARVAM_BASE = 'https://api.sarvam.ai';
 
@@ -29,7 +30,8 @@ export class SarvamService {
   constructor(private readonly config: ConfigService) {
     this.sttModel = config.get('SARVAM_STT_MODEL') ?? 'saaras:v4';
     this.ttsModel = config.get('SARVAM_TTS_MODEL') ?? 'bulbul:v4-flash';
-    // A Hindi-English code-mixed voice, so Hinglish replies sound natural.
+    // A Hindi-English code-mixed voice, so Hinglish replies sound natural. It speaks all
+    // eleven languages: a sentence in each came back word for word through speech-to-text.
     this.ttsSpeaker =
       config.get('SARVAM_TTS_SPEAKER') ?? 'simran_enhi_customer';
   }
@@ -57,11 +59,14 @@ export class SarvamService {
     filename: string,
     mode: 'transcribe' | 'codemix' | 'translit' | 'translate' = 'codemix',
     keyterms?: string[],
+    /** Sarvam's code for the language. Left out, Sarvam detects it, as it did before Sunwai spoke other languages. */
+    languageCode?: string,
   ): Promise<TranscribeResult> {
     const form = new FormData();
     form.append('file', new Blob([new Uint8Array(audio)]), filename);
     form.append('model', this.sttModel);
     form.append('mode', mode);
+    if (languageCode) form.append('language_code', languageCode);
     if (keyterms?.length) form.append('keyterms', JSON.stringify(keyterms));
 
     const res = await fetch(`${SARVAM_BASE}/speech-to-text`, {
@@ -80,6 +85,28 @@ export class SarvamService {
       language_code: string | null;
     };
     return { transcript: body.transcript, languageCode: body.language_code };
+  }
+
+  /**
+   * Transcribes a recording in the conversation's language if `asked` names
+   * one. With none, the request is the one the app always sent, and Sarvam
+   * detects the language. One thing is added: detection hears some accented
+   * Hindi as Urdu and writes it in Urdu script (3 of 20 accented clips,
+   * eval/results/detection.md). Sunwai answers a language it doesn't speak in
+   * Hindi anyway, so a recording detected as one is heard again as Hindi.
+   */
+  async hear(
+    audio: Buffer,
+    filename: string,
+    mode: 'transcribe' | 'codemix' = 'codemix',
+    keyterms?: string[],
+    asked?: string | null,
+  ): Promise<TranscribeResult> {
+    const language = knownLanguage(asked);
+    const result = await this.transcribe(audio, filename, mode, keyterms, language ?? undefined);
+    if (language || !result.languageCode || knownLanguage(result.languageCode)) return result;
+    this.logger.log(`Detected ${result.languageCode}, which Sunwai doesn't speak: hearing it again as Hindi`);
+    return this.transcribe(audio, filename, mode, keyterms, 'hi-IN');
   }
 
   /** MIME type of what synthesize() returns. MP3 at 16 kHz is ~3x smaller than WAV for phones. */

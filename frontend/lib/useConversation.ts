@@ -3,8 +3,8 @@
 import { digitsInDraft } from "./draftNumbers";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, type Answer, type Speech, type TurnResponse } from "./api";
-import { languageOf, momentOf, PHRASES, pickOther, recordingOf, type Moment } from "./phrases";
-import type { Lang } from "./language";
+import { momentOf, PHRASES, phrasesFor, pickOther, recordingOf, type Moment } from "./phrases";
+import { languageOf, listenFor, spokenOf, type Spoken } from "./language";
 import { newId } from "./newId";
 import { useLiveTranscription } from "./useLiveTranscription";
 import { usePlayer } from "./usePlayer";
@@ -44,13 +44,13 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  * from the step that failed, and runs by itself when the internet comes back.
  */
 export function useConversation(opts: { onCantSend?: (recording: Blob) => void } = {}) {
-  const mic = useLiveTranscription("hi-IN", { onSilence: () => void actions.current.finish(true) });
+  const [last, setLast] = useState<Answer | null>(null);
+  const mic = useLiveTranscription(listenFor(last), { onSilence: () => void actions.current.finish(true) });
   const player = usePlayer();
   // The latest exchange. Everything understood so far is on the receipt.
   const [heard, setHeard] = useState("");
   const [reply, setReply] = useState("");
   const [speech, setSpeech] = useState<Speech | null>(null);
-  const [last, setLast] = useState<Answer | null>(null);
   const [thinking, setThinking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const conversationId = useRef<string | undefined>(undefined);
@@ -72,10 +72,10 @@ export function useConversation(opts: { onCantSend?: (recording: Blob) => void }
   /** The caller asked, by voice, for the phone's location or the map. */
   const [locationAsk, setLocationAsk] = useState<{ kind: "gps" | "map"; id: number } | null>(null);
   const lastPhrase = useRef<string | null>(null);
-  function fetchPhrases(langs: Lang[], moments = Object.keys(PHRASES) as Moment[]) {
+  function fetchPhrases(langs: Spoken[], moments = Object.keys(PHRASES) as Moment[]) {
     for (const moment of moments)
       for (const lang of langs)
-        for (const text of PHRASES[moment][lang]) {
+        for (const text of phrasesFor(lang, moment)) {
           const file = recordingOf(lang, moment, text);
           if (requested.current.has(file)) continue;
           requested.current.add(file);
@@ -89,9 +89,9 @@ export function useConversation(opts: { onCantSend?: (recording: Blob) => void }
   /** Says something that fits what was just asked and answered. */
   function acknowledge(said: string) {
     hush();
-    const lang = last ? (last.replyLanguage.startsWith("en") ? "en" : "hi") : languageOf(said);
+    const lang = last ? spokenOf(last.replyLanguage) : languageOf(said);
     const moment = momentOf(last, reply, said);
-    const text = pickOther(PHRASES[moment][lang], lastPhrase.current);
+    const text = pickOther(phrasesFor(lang, moment), lastPhrase.current);
     lastPhrase.current = text;
     setPhrase(text);
     const clip = recordings.current.get(recordingOf(lang, moment, text));
@@ -164,7 +164,7 @@ export function useConversation(opts: { onCantSend?: (recording: Blob) => void }
       // A "thank you" after filing must not take the number off the receipt.
       setLast((before) => ({ ...res, ticket: res.ticket ?? (res.stage === "confirmed" ? (before?.ticket ?? null) : null) }));
       setReply(res.reply);
-      fetchPhrases([res.replyLanguage.startsWith("en") ? "en" : "hi"]);
+      fetchPhrases([spokenOf(res.replyLanguage)]);
       setSpeech(res);
       speakInParts(res);
       if (res.action) setLocationAsk({ kind: res.action, id: Date.now() });
@@ -223,7 +223,11 @@ export function useConversation(opts: { onCantSend?: (recording: Blob) => void }
 
   /** Was the last question for the caller's mobile number? */
   function askedForNumber() {
-    return last?.stage === "collecting" && /मोबाइल|mobile|नंबर|number/i.test(reply);
+    if (last?.stage !== "collecting") return false;
+    if (/मोबाइल|mobile|नंबर|number/i.test(reply)) return true;
+    // In the other languages the question isn't matched by its words: the number is simply what is still missing.
+    const others = !["hi", "en"].includes(spokenOf(last.replyLanguage));
+    return others && !last.fields.phone && Boolean(last.fields.location && last.fields.city);
   }
 
   /** The turn's recording read again in "transcribe" mode. Null if it is slow or fails: then the turn goes as it is. */
@@ -231,7 +235,7 @@ export function useConversation(opts: { onCantSend?: (recording: Blob) => void }
     const wav = mic.recordingWav();
     if (!wav) return Promise.resolve(null);
     return Promise.race([
-      api.transcribe(wav, "transcribe").then((r) => r.transcript || null),
+      api.transcribe(wav, "transcribe", undefined, listenFor(last)).then((r) => r.transcript || null),
       wait(SECOND_READING_MS).then(() => null),
     ]).catch(() => null);
   }
@@ -283,7 +287,7 @@ export function useConversation(opts: { onCantSend?: (recording: Blob) => void }
         if (conversationId.current || unanswered.current) return; // already talking
         conversationId.current = id;
         setLast(before);
-        fetchPhrases([before.replyLanguage.startsWith("en") ? "en" : "hi"]);
+        fetchPhrases([spokenOf(before.replyLanguage)]);
         setHeard(before.turns.findLast((t) => t.role === "user")?.text ?? "");
         setReply(before.turns.findLast((t) => t.role === "assistant")?.text ?? "");
       } catch (err) {

@@ -67,7 +67,8 @@ const BLOCK_SAMPLES = 128;
 // Softer than the threshold that ends a turn, so quiet speakers still count.
 const SOFT_VOICE = 0.004;
 
-export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => void } = {}) {
+/** `lang` is the conversation's language, such as "kn-IN", or "auto" while it has none (the server then works it out). */
+export function useLiveTranscription(lang = "auto", opts: { onSilence?: () => void } = {}) {
   const [state, setState] = useState<MicState>("idle");
   const [partial, setPartial] = useState("");
   const [level, setLevel] = useState(0);
@@ -75,6 +76,8 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
   const [unsent, setUnsent] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
+  /** The language the open socket listens for. */
+  const socketLang = useRef("");
   const ctxRef = useRef<AudioContext | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const micName = useRef("");
@@ -149,9 +152,16 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
 
   /** The socket stays open between turns so the next tap is quick. */
   const ensureSocket = useCallback(async () => {
-    if (wsRef.current?.readyState === WebSocket.OPEN) return wsRef.current;
+    const open = wsRef.current;
+    if (open?.readyState === WebSocket.OPEN && socketLang.current === lang) return open;
+    // One opened for another language would hear this one wrongly (it translates), so it is replaced.
+    if (open) {
+      wsRef.current = null;
+      open.close();
+    }
 
     const ws = new WebSocket(`${WS_URL}?lang=${encodeURIComponent(lang)}`);
+    socketLang.current = lang;
     ws.binaryType = "arraybuffer";
     await new Promise<void>((resolve, reject) => {
       const giveUp = () => {
@@ -311,7 +321,7 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
     setError(null);
     unreachable.current = false;
     try {
-      const { transcript } = await api.transcribe(pcmToWav(recording.current), "codemix", timeoutMs);
+      const { transcript } = await api.transcribe(pcmToWav(recording.current), "codemix", timeoutMs, lang);
       setUnsent(false);
       return checkHeard(transcript);
     } catch (err) {
@@ -322,7 +332,7 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
     } finally {
       setState("idle");
     }
-  }, [checkHeard]);
+  }, [checkHeard, lang]);
 
   const stop = useCallback(async (): Promise<string> => {
     holding.current = false;

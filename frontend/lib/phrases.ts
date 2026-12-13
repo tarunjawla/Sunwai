@@ -1,5 +1,5 @@
 import type { Answer } from "./api";
-import type { Lang } from "./language";
+import type { Lang, Spoken } from "./language";
 
 /**
  * What Sunwai says the moment someone stops talking, while the AI works out a
@@ -39,6 +39,27 @@ export const PHRASES = {
 
 export type Moment = keyof typeof PHRASES;
 
+/**
+ * The other languages have three phrases each, said at any moment. Translated,
+ * and not yet checked by native speakers.
+ */
+export const WAITING: Record<Exclude<Spoken, Lang>, string[]> = {
+  bn: ["আচ্ছা, এক সেকেন্ড…", "ঠিক আছে, লিখে নিচ্ছি…", "একটু অপেক্ষা করুন…"],
+  gu: ["સારું, એક સેકન્ડ…", "જી, લખી રહી છું…", "બસ એક ક્ષણ…"],
+  kn: ["ಸರಿ, ಒಂದು ಕ್ಷಣ…", "ಸರಿ, ಬರೆದುಕೊಳ್ಳುತ್ತಿದ್ದೇನೆ…", "ಒಂದು ನಿಮಿಷ…"],
+  ml: ["ശരി, ഒരു നിമിഷം…", "ശരി, എഴുതുന്നു…", "ഒന്ന് നോക്കട്ടെ…"],
+  mr: ["बरं, एक सेकंद…", "हो, लिहून घेते…", "ठीक आहे, एक क्षण…"],
+  od: ["ଆଚ୍ଛା, ଏକ ସେକେଣ୍ଡ…", "ଠିକ୍ ଅଛି, ଲେଖୁଛି…", "ଟିକେ ରୁହନ୍ତୁ…"],
+  pa: ["ਅੱਛਾ, ਇੱਕ ਸਕਿੰਟ…", "ਜੀ, ਲਿਖ ਰਹੀ ਹਾਂ…", "ਠੀਕ ਹੈ, ਬੱਸ ਇੱਕ ਪਲ…"],
+  ta: ["சரி, ஒரு நிமிடம்…", "சரி, எழுதிக்கொள்கிறேன்…", "கொஞ்சம் பொறுங்கள்…"],
+  te: ["సరే, ఒక్క క్షణం…", "సరే, రాసుకుంటున్నాను…", "ఒక్క నిమిషం…"],
+};
+
+const hasMoments = (lang: Spoken): lang is Lang => lang === "hi" || lang === "en";
+
+/** What can be said in this language at this moment. */
+export const phrasesFor = (lang: Spoken, moment: Moment): string[] => (hasMoments(lang) ? PHRASES[moment][lang] : WAITING[lang]);
+
 const UNSURE = /पता नहीं|नहीं पता|मालूम नहीं|नहीं मालूम|याद नहीं|pata nahi|nahi pata|don['’]?t know|not sure|no idea/i;
 const DIGIT_WORDS =
   /शून्य|ज़ीरो|जीरो|एक|दो|तीन|चार|पाँच|पांच|छह|छः|सात|आठ|नौ|\b(?:zero|one|two|three|four|five|six|seven|eight|nine|double|triple)\b/gi;
@@ -57,18 +78,13 @@ export function momentOf(last: Pick<Answer, "stage" | "fields"> | null, asked: s
   return "other";
 }
 
-// Common Hindi words as people type them in Latin letters.
-const ROMAN_HINDI = /\b(?:hai|hain|ka|ki|ke|ko|mein|me|nahi|nahin|paas|wali|wala|raha|rahi|gaya|gayi|bahut|pe|par|aur)\b/i;
-
-/** Before the first reply there is no language to follow, so it is read from the words. */
-export const languageOf = (said: string): Lang =>
-  /[ऀ-ॿ]/.test(said) || ROMAN_HINDI.test(said) ? "hi" : "en";
-
 /** Any of the choices except the one used last, so nothing is said twice in a row. */
 export function pickOther(choices: string[], previous: string | null): string {
   const fresh = choices.filter((choice) => choice !== previous);
   return fresh[Math.floor(Math.random() * fresh.length)];
 }
 
-export const recordingOf = (lang: Lang, moment: Moment, text: string) =>
-  `/phrases/${lang}-${moment}-${PHRASES[moment][lang].indexOf(text) + 1}.mp3`;
+export const recordingOf = (lang: Spoken, moment: Moment, text: string) =>
+  hasMoments(lang)
+    ? `/phrases/${lang}-${moment}-${PHRASES[moment][lang].indexOf(text) + 1}.mp3`
+    : `/phrases/${lang}-wait-${WAITING[lang].indexOf(text) + 1}.mp3`;

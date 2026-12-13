@@ -1,6 +1,6 @@
 # Sunwai · सुनवाई
 
-**File a civic complaint just by speaking, in Hindi, English or Hinglish.**
+**File a civic complaint just by speaking, in your own language.**
 
 Potholes, broken streetlights, garbage, no water: most people never report them, because
 complaint portals mean long forms, usually in English. Sunwai ("a hearing") replaces the
@@ -8,6 +8,9 @@ form with one button. You tap, describe the problem the way you'd tell a neighbo
 Sunwai understands it, asks only for what's missing, reads it back for you to confirm,
 files it, and sends an SMS when it's fixed. Officials get a clean dashboard with every
 complaint already sorted and dangerous ones flagged.
+
+It answers in the language it is spoken to: Hindi, English and Hinglish, and also Bengali,
+Gujarati, Kannada, Malayalam, Marathi, Odia, Punjabi, Tamil and Telugu (see [Languages](#languages)).
 
 **Live demo:** https://build-out-loud-teal.vercel.app (dashboard at `/dashboard`)
 
@@ -57,12 +60,40 @@ One conversation turn:
    and a reference number like `SUN-482113`.
 8. When an official marks it resolved on the dashboard, the citizen gets an SMS.
 
+## Languages
+
+| | Hindi, English, Hinglish | Bengali, Gujarati, Kannada, Malayalam, Marathi, Odia, Punjabi, Tamil, Telugu |
+|---|---|---|
+| Hears and understands | Yes, tested on 60 real clips | Yes; checked with one spoken sentence each, not with real callers |
+| Questions and replies | In that language | In that language |
+| Read-back, phone number digit by digit, status answers, SMS | Worded by code | Worded by code, translated from the Hindi and English. **Not yet checked by native speakers** |
+| "One second…" while it thinks | A phrase for each moment | Three phrases per language |
+| Buttons and labels on screen | Hindi or English | English |
+| "What happened to my complaint", "use my location", "open the map" | Understood | Only if said with the English words (complaint, status, location, map) |
+
+The same voice speaks all eleven. To check it, the phone-number question and a number were
+spoken in each language and heard back through speech-to-text: every digit came back right.
+
+Each language's sentences are in one file, `backend/src/assistant/wording/<language>.ts`,
+so a speaker of that language can correct it without reading any other code.
+
+A complaint made in another language reaches the dashboard with its English summary and a
+note of the language spoken, so an official knows which language to call back in.
+
 ## Why these choices
 
 - **Sarvam Saaras v4 in codemix mode** for speech-to-text. We tested it on 60 real clips
   (accented Hindi from many states, read Hindi, and Hindi-English mixed speech) with
   background noise added. It was the most accurate setting on accented and mixed speech.
   Results and scripts are in `eval/`.
+- **Other languages cost Hindi and English nothing.** Nobody picks a language from a menu,
+  but detecting the language of every caller made Hindi worse: on the same 60 clips it wrote
+  Hindi in Latin letters when the sentence had English words in it, and heard some accented
+  Hindi as Urdu. So the first sentence is heard twice at once: as Hindi, exactly as before,
+  and by a detector whose words are used only if it names one of the other nine languages.
+  After that the mic listens for the conversation's language only. Hindi and Hinglish score
+  what they did before (14.8% sound error against 14.7%, where repeating the same run gives
+  14.9%); see `eval/results/detection.md`.
 - **Claude Sonnet 5.5 with thinking off.** In side-by-side tests it was as accurate as
   Opus and about a second faster. A smaller model misheard phone numbers, which is the
   one mistake this app can't make.
@@ -85,7 +116,9 @@ One conversation turn:
 | `backend/src/assistant/departments.ts` | Which department handles what, and its local name in each city |
 | `backend/src/assistant/llm.service.ts` | The prompt and structured output for each turn |
 | `backend/src/assistant/assistant.service.ts` | One spoken turn: LLM → read-back numbers → speech |
+| `backend/src/assistant/wording/` | Every sentence that code words, one file per language |
 | `backend/src/speech/stt.gateway.ts` | Live transcription proxy (browser ↔ Sarvam), push-to-talk |
+| `backend/src/speech/two-listeners.ts` | Picks between hearing as Hindi and the detected language, while a caller's language isn't known |
 | `backend/src/speech/sarvam.service.ts` | Speech-to-text and text-to-speech |
 | `backend/src/tickets/` | Complaints API and status-change notifications |
 | `backend/src/notify/notify.service.ts` | SMS (Fast2SMS) with WhatsApp fallback |
@@ -96,7 +129,7 @@ One conversation turn:
 | `backend/src/assistant/offline-filing.ts` | What a complaint filed from one offline recording contains |
 | `frontend/app/dashboard/page.tsx` | Officials' dashboard |
 | `frontend/public/pcm-worklet.js` | Converts mic audio to 16 kHz PCM in the browser |
-| `eval/` | Speech-to-text accuracy tests on public Hindi/Hinglish datasets |
+| `eval/` | Speech-to-text accuracy tests on public Hindi/Hinglish datasets, with and without language detection |
 
 ## Develop without Docker
 

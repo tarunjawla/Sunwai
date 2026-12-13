@@ -8,7 +8,7 @@ import { z } from 'zod';
  * speech, LLM, storage and notification plumbing stays the same.
  *
  * The default below is the sample idea from the hackathon page: filing a
- * civic complaint by voice in Hindi or English.
+ * civic complaint by voice, in the caller's own language (see wording/).
  */
 
 export const DOMAIN = {
@@ -62,7 +62,9 @@ export const FieldsSchema = z.object({
     .describe(
       'City or town of the problem, e.g. "Jaipur". Area names like "Malviya Nagar", "Shastri Nagar" or ' +
         '"Sector 14" exist in many cities, so only fill this if the user said the city, or the place is ' +
-        'unmistakably in one city (e.g. "Connaught Place" is Delhi). Otherwise leave it null and ask.',
+        'unmistakably in one city (e.g. "Connaught Place" is Delhi). Otherwise leave it null and ask. Write it in ' +
+        'Devanagari when the caller speaks Hindi; in every other language write it in Latin letters ("Bengaluru", ' +
+        '"Chennai"), so officials can read it and complaints from one city are found together.',
     ),
   pincode: z
     .string()
