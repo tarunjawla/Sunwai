@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, WS_URL } from "./api";
+import { api, ApiError, WS_URL } from "./api";
 import { judgeTurn, MIN_VOICE_MS } from "./heardSpeech";
 import { pcmToWav } from "./wav";
 
@@ -35,6 +35,32 @@ const MAX_HOLD_MS = 28000;
 const LEVEL_EVERY_MS = 60;
 const SOCKET_OPEN_MS = 5000;
 const FINAL_TEXT_MS = 4000;
+// When the live socket never opened, the connection is probably gone: don't make
+// the caller wait the full time for the recording to upload before saying so.
+const WEAK_SIGNAL_UPLOAD_MS = 12_000;
+// No answer, too slow, or a gateway that couldn't reach the server.
+const UNREACHABLE = [0, 408, 502, 504];
+
+const WORKLET = "/pcm-worklet.js";
+// The worklet's code, fetched when the page opens. A first tap with no connection
+// can then still open the mic, so the complaint can be recorded and kept.
+let workletCode: Promise<string | null> | null = null;
+const keepWorklet = () =>
+  (workletCode ??= fetch(WORKLET).then(
+    (res) => (res.ok ? res.text() : null),
+    () => null,
+  ));
+
+async function addWorklet(ctx: AudioContext) {
+  try {
+    await ctx.audioWorklet.addModule(WORKLET);
+  } catch (err) {
+    const code = await keepWorklet();
+    if (!code) throw err;
+    const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+    await ctx.audioWorklet.addModule(url).finally(() => URL.revokeObjectURL(url));
+  }
+}
 
 // One level reading covers 128 samples, about 2.7 ms at 48 kHz.
 const BLOCK_SAMPLES = 128;
@@ -55,6 +81,8 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
   /** How the last turn went; see judgeTurn. */
   const verdictRef = useRef<ReturnType<typeof judgeTurn>>("ok");
   const sendingRef = useRef(false);
+  /** The last turn's recording couldn't be sent because the server couldn't be reached. */
+  const unreachable = useRef(false);
   const holding = useRef(false);
   // The server's speech detector: someone is speaking now, or their final text is still on its way.
   const speaking = useRef(false);
@@ -71,6 +99,7 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
   useEffect(() => {
     onSilence.current = opts.onSilence;
   });
+  useEffect(() => void keepWorklet(), []);
 
   // Silence detection from the mic level. The threshold follows the room's
   // background noise, so steady traffic or hall noise doesn't keep the turn
@@ -182,14 +211,15 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
    * app starts listening by itself after a reply.
    */
   const openMic = useCallback(async () => {
-    if (!ctxRef.current) {
-      const ctx = new AudioContext();
-      ctxRef.current = ctx;
-      await ctx.audioWorklet.addModule("/pcm-worklet.js");
+    // One that was closed (the screen was torn down and rebuilt) can't be used again.
+    if (ctxRef.current?.state === "closed") ctxRef.current = nodeRef.current = null;
+    // Kept even if the worklet fails to load, so the next tap tries again with the same one.
+    const ctx = (ctxRef.current ??= new AudioContext());
+    if (!nodeRef.current) {
+      await addWorklet(ctx);
       nodeRef.current = new AudioWorkletNode(ctx, "pcm-processor");
     }
-    const ctx = ctxRef.current;
-    const node = nodeRef.current!;
+    const node = nodeRef.current;
     node.port.onmessage = (ev) => {
       if (ev.data instanceof ArrayBuffer) {
         if (!sendingRef.current) return;
@@ -250,6 +280,7 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
     setError(null);
     setPartial("");
     setUnsent(false);
+    unreachable.current = false;
     finalText.current = "";
     speaking.current = awaitingText.current = false;
     recording.current = [];
@@ -275,14 +306,16 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
   }, [goLive, openMic, releaseMic]);
 
   /** Sends the whole recording. If that fails it is kept, for resend(). */
-  const sendRecording = useCallback(async (): Promise<string> => {
+  const sendRecording = useCallback(async (timeoutMs?: number): Promise<string> => {
     setState("finishing");
     setError(null);
+    unreachable.current = false;
     try {
-      const { transcript } = await api.transcribe(pcmToWav(recording.current));
+      const { transcript } = await api.transcribe(pcmToWav(recording.current), "codemix", timeoutMs);
       setUnsent(false);
       return checkHeard(transcript);
     } catch (err) {
+      unreachable.current = err instanceof ApiError && UNREACHABLE.includes(err.status);
       setUnsent(true);
       setError((err as Error).message);
       return "";
@@ -296,6 +329,11 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
     vad.current.fired = true;
     sendingRef.current = false;
     releaseMic();
+    // With no connection the socket can look open for a while yet: don't wait on it.
+    if (!navigator.onLine) {
+      live.current?.close();
+      live.current = null;
+    }
     const ws = live.current;
     // The detector already ended the turn and its text is here: no need to wait.
     if (ws && !awaitingText.current && finalText.current) {
@@ -332,12 +370,13 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
       setState("idle");
       return checkHeard("");
     }
-    return sendRecording();
+    return sendRecording(ws ? undefined : WEAK_SIGNAL_UPLOAD_MS);
   }, [releaseMic, checkHeard, sendRecording]);
 
   const cancel = useCallback(() => {
     setError(null);
     setUnsent(false);
+    unreachable.current = false;
     holding.current = false;
     if (!sendingRef.current) return;
     vad.current.fired = true;
@@ -360,6 +399,8 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
   );
 
   const heardNobody = useCallback(() => verdictRef.current === "no-speech", []);
+  /** The last turn was recorded but the server couldn't be reached to read it. */
+  const cantReach = useCallback(() => unreachable.current, []);
 
   /** While on, a pause doesn't end the turn. Turning it off gives a silent user the full time to start. */
   const hold = useCallback((on: boolean) => {
@@ -377,7 +418,7 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
   /** This turn's recording as a WAV file, for a second reading. Null if nothing was recorded. */
   const recordingWav = useCallback(() => (recording.current.length ? pcmToWav(recording.current) : null), []);
 
-  return { recordingWav, hold, now, opened, heardNobody, state, partial, level, error, unsent, start, stop, resend: sendRecording, cancel };
+  return { recordingWav, hold, now, opened, heardNobody, cantReach, state, partial, level, error, unsent, start, stop, resend: () => sendRecording(), cancel };
 }
 
 /**

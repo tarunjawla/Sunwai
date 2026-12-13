@@ -1,4 +1,4 @@
-import { Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
 import { randomUUID } from 'node:crypto';
 import type { Transaction } from 'sequelize';
@@ -25,7 +25,9 @@ import {
   type FoundTicket,
   type StatusAnswer,
 } from './status-lookup.js';
-import { FieldsSchema, type DomainFields } from './domain.js';
+import { DOMAIN, FieldsSchema, type DomainFields } from './domain.js';
+import { offlineFields } from './offline-filing.js';
+import { withoutLeak } from '../speech/hint-leak.js';
 import { Geocoder } from '../geo/geocoder.service.js';
 import { FILED, isPlainYes } from './quick-yes.js';
 import { locationReply, locationRequest, type LocationRequest } from './location-request.js';
@@ -50,6 +52,17 @@ export interface TurnResponse {
   /** Something only the app can do: take the phone's location, or open the map. */
   action?: LocationRequest | null;
   timings: { llmMs: number; ttsMs: number };
+}
+
+/** A recording made with no connection, with whatever else the phone had. */
+export interface OfflineRecording {
+  /** Chosen by the phone, so sending the same recording twice files one complaint. */
+  id: string;
+  audio: Buffer;
+  photo?: { mime: string; data: Buffer };
+  phone?: string;
+  geo?: Geo;
+  recordedAt?: string;
 }
 
 /** What a saved turn keeps: everything but the audio. */
@@ -295,6 +308,66 @@ export class AssistantService {
 
   proofOf(reference: string) {
     return this.tickets.proofOf(reference.toUpperCase());
+  }
+
+  /**
+   * Files a complaint recorded where the phone had no connection. There is nobody
+   * to ask and no read-back, so it is filed from the one recording and marked as
+   * offline. Any failure throws before anything is filed: the phone keeps the
+   * recording and sends it again, and a repeat of one already filed returns it.
+   */
+  async fileOffline(recording: OfflineRecording) {
+    return this.queue.run(recording.id, async () => {
+      const before = await this.conversations.findByPk(recording.id);
+      if (before?.ticketId) return this.offlineAnswer(await this.tickets.get(before.ticketId), 0);
+
+      const read = await retryOnce(() => this.sarvam.transcribe(recording.audio, 'offline.wav', 'codemix', DOMAIN.keyterms));
+      const heard = withoutLeak(read.transcript, DOMAIN.keyterms).trim();
+      if (!heard) throw new UnprocessableEntityException('Nothing could be heard in the recording');
+
+      const { geo } = recording;
+      const [understood, address] = await Promise.all([
+        retryOnce(() => this.llm.understandRecording(heard)),
+        geo ? this.geocoder.reverse(geo.lat, geo.lng) : null,
+      ]);
+      const fields = offlineFields(understood.fields, { heard, phone: recording.phone, geo, address, recordedAt: recording.recordedAt });
+
+      // Before filing, so the complaint is created with its photo.
+      const { photo } = recording;
+      if (photo) await this.tickets.savePhoto(recording.id, null, photo.mime, photo.data);
+
+      const { made, others } = await this.conversations.sequelize!.transaction(async (transaction) => {
+        const made = await this.tickets.create(fields, understood.reply_language, recording.id, transaction);
+        const conversation = { turns: [{ role: 'user' as const, text: heard }], fields, stage: 'confirmed' as const, language: understood.reply_language, ticketId: made.id };
+        if (before) await before.update(conversation, { transaction });
+        else await this.conversations.create({ id: recording.id, ...conversation }, { transaction });
+        const first = made.fields.groupOf;
+        return { made, others: first ? (await this.tickets.groupSize(first, transaction)) - 1 : 0 };
+      });
+      this.logger.log(`Filed ${made.reference} from an offline recording`);
+      // The phone is waiting for its number; what the photo shows can follow.
+      if (photo) void this.checkOfflinePhoto(made.id, photo, fields);
+      return this.offlineAnswer(made, others);
+    });
+  }
+
+  private offlineAnswer(ticket: { id: string; reference: string; fields: FiledFields }, others: number) {
+    const { offline, description, location, city, phone } = ticket.fields;
+    return {
+      ticket: { id: ticket.id, reference: ticket.reference, others },
+      heard: offline?.heard ?? '',
+      fields: { description, location, city, phone },
+      department: departmentOf(ticket.fields),
+    };
+  }
+
+  private async checkOfflinePhoto(ticketId: string, photo: { mime: string; data: Buffer }, fields: FiledFields) {
+    try {
+      const check = await this.llm.checkPhoto(photo.data, photo.mime, fields);
+      if (check) await this.tickets.setPhotoCheck(ticketId, check);
+    } catch (err) {
+      this.logger.warn(`Photo check for an offline complaint failed: ${(err as Error).message}`);
+    }
   }
 
   /** A reply worded by code, with no AI, optionally asking the app to act. The turn is saved; nothing else changes. */
