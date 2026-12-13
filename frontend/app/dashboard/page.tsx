@@ -2,12 +2,17 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
-import { Camera, ChevronDown, Landmark, LocateFixed, MapPin, Phone, Search, Users } from "lucide-react";
+import { Camera, ChevronDown, Clock, Landmark, List, LocateFixed, Map as MapIcon, MapPin, Phone, Search, Users } from "lucide-react";
+import dynamic from "next/dynamic";
 import { Logo } from "@/components/Logo";
 import { api, ApiError, savePasscode, type Geo, type PhotoCheck, type Ticket, type TicketEvent, type TicketStatus } from "@/lib/api";
 import { categoryOf } from "@/lib/categories";
 import { shrinkPhoto } from "@/lib/shrinkPhoto";
 import { DEPARTMENTS, DEPARTMENT_KEYS, type DepartmentKey } from "@/lib/departments";
+import { deadlineLine, deadlineOf } from "@/lib/deadlines";
+
+// The map library only downloads when the map is opened.
+const ComplaintMap = dynamic(() => import("@/components/ComplaintMap").then((m) => m.ComplaintMap), { ssr: false });
 
 const STATUS: Record<TicketStatus, string> = {
   open: "Open",
@@ -24,7 +29,7 @@ const fixedThisWeek = (t: Ticket, now: number) =>
   t.status === "resolved" &&
   now - new Date(t.events.findLast((e) => e.status === "resolved" && e.kind === "status")?.createdAt ?? t.createdAt).getTime() < WEEK_MS;
 
-type View = "danger" | "open" | "in_progress" | "fixed" | "all";
+type View = "danger" | "overdue" | "open" | "in_progress" | "fixed" | "all";
 
 export default function DashboardPage() {
   const [tickets, setTickets] = useState<Ticket[] | null>(null);
@@ -132,12 +137,14 @@ function Complaints({ tickets, updatedAt: now, stale, message, setMessage, showE
   const [department, setDepartment] = useState<DepartmentKey | "">("");
   const [query, setQuery] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
+  const [layout, setLayout] = useState<"list" | "map">("list");
   // On by default: a citizen who hears nothing back assumes nobody read it.
   const [notify, setNotify] = useState(true);
   const [saving, setSaving] = useState<string | null>(null);
 
   const inView: Record<View, (t: Ticket) => boolean> = {
     danger: isDangerous,
+    overdue: (t) => deadlineOf(t, now).overdue,
     open: (t) => t.status === "open",
     in_progress: (t) => t.status === "in_progress",
     fixed: (t) => fixedThisWeek(t, now),
@@ -155,7 +162,8 @@ function Complaints({ tickets, updatedAt: now, stale, message, setMessage, showE
   const spot = new Map<string, Ticket[]>();
   for (const t of tickets) spot.set(firstOf(t), [...(spot.get(firstOf(t)) ?? []), t]);
   const listed = new Set(matching.map((t) => t.reference));
-  const priority = (t: Ticket) => (isDangerous(t) ? 0 : (spot.get(firstOf(t))?.length ?? 1) >= 3 ? 1 : 2);
+  // Dangerous first, then past their deadline, then spots many people reported.
+  const priority = (t: Ticket) => (isDangerous(t) ? 0 : deadlineOf(t, now).overdue ? 1 : (spot.get(firstOf(t))?.length ?? 1) >= 3 ? 2 : 3);
   const shown = matching
     .filter((t) => firstOf(t) === t.reference || !listed.has(firstOf(t)))
     .map((t, i) => [t, i] as const)
@@ -192,6 +200,7 @@ function Complaints({ tickets, updatedAt: now, stale, message, setMessage, showE
 
   const counts: [View, string][] = [
     ["danger", "Dangerous, waiting"],
+    ["overdue", "Past deadline"],
     ["open", "Open"],
     ["in_progress", "In progress"],
     ["fixed", "Fixed this week"],
@@ -210,7 +219,7 @@ function Complaints({ tickets, updatedAt: now, stale, message, setMessage, showE
         </Link>
       </header>
 
-      <div role="group" aria-label="Filter by status" className="grid grid-cols-2 gap-x-2 gap-y-1 sm:grid-cols-5">
+      <div role="group" aria-label="Filter by status" className="grid grid-cols-2 gap-x-2 gap-y-1 sm:grid-cols-3 lg:grid-cols-6">
         {counts.map(([key, label]) => {
           const count = inScope.filter(inView[key]).length;
           return (
@@ -220,7 +229,7 @@ function Complaints({ tickets, updatedAt: now, stale, message, setMessage, showE
               onClick={() => setView(key)}
               className={`rounded-lg px-3 py-2 text-left hover:bg-ink/5 ${view === key ? "bg-receipt ring-1 ring-ink" : ""} ${key === "all" ? "max-sm:hidden" : ""}`}
             >
-              <span className={`block text-3xl leading-tight font-semibold tabular-nums ${key === "danger" && count ? "text-danger" : ""}`}>{count}</span>
+              <span className={`block text-3xl leading-tight font-semibold tabular-nums ${(key === "danger" || key === "overdue") && count ? "text-danger" : ""}`}>{count}</span>
               <span className="text-sm text-muted">{label}</span>
             </button>
           );
@@ -253,6 +262,24 @@ function Complaints({ tickets, updatedAt: now, stale, message, setMessage, showE
             </option>
           ))}
         </Select>
+        <div role="group" aria-label="Show as" className="flex rounded-lg border border-line bg-receipt p-0.5">
+          {(
+            [
+              ["list", "List", List],
+              ["map", "Map", MapIcon],
+            ] as const
+          ).map(([key, label, Icon]) => (
+            <button
+              key={key}
+              aria-pressed={layout === key}
+              onClick={() => setLayout(key)}
+              className={`flex min-h-10 items-center gap-1.5 rounded-md px-3 text-sm font-medium ${layout === key ? "bg-ink text-white" : "hover:bg-ink/5"}`}
+            >
+              <Icon aria-hidden size={16} strokeWidth={1.75} />
+              {label}
+            </button>
+          ))}
+        </div>
         {view !== "all" && (
           <button onClick={() => setView("all")} className="min-h-11 px-2 text-sm underline underline-offset-4 sm:hidden">
             Show all
@@ -269,7 +296,19 @@ function Complaints({ tickets, updatedAt: now, stale, message, setMessage, showE
         {message && <p className="font-medium">{message}</p>}
       </div>
 
-      <ul className="flex flex-col gap-1.5">
+      {layout === "map" && (
+        <ComplaintMap
+          tickets={shown}
+          now={now}
+          reports={(t) => spot.get(firstOf(t))?.length ?? 1}
+          onOpen={(t) => {
+            setLayout("list");
+            setOpenId(t.id);
+            requestAnimationFrame(() => document.getElementById(`c-${t.id}`)?.scrollIntoView({ block: "center" }));
+          }}
+        />
+      )}
+      <ul className={`flex flex-col gap-1.5 ${layout === "map" ? "hidden" : ""}`}>
         {shown.map((t) => (
           <Complaint
             key={t.id}
@@ -288,7 +327,7 @@ function Complaints({ tickets, updatedAt: now, stale, message, setMessage, showE
           />
         ))}
       </ul>
-      {shown.length === 0 && (
+      {shown.length === 0 && layout === "list" && (
         <p className="py-12 text-center text-muted">
           {tickets.length === 0 ? "New complaints appear here as people file them" : "No complaints match. Try another filter or search"}
         </p>
@@ -329,11 +368,13 @@ function Complaint({ ticket: t, now, open, saving, notify, onToggle, onNotify, o
   const { geo, photo_check: check, proofAt, reopened } = extra(t);
   const category = categoryOf(t.fields.category);
   const danger = isDangerous(t);
+  const due = deadlineLine(t, now);
+  const deadline = deadlineOf(t, now);
   const place = [t.fields.location, t.fields.city].filter(Boolean).join(", ");
   const messageFailed = t.events.findLast((e) => e.kind === "message")?.ok === false;
 
   return (
-    <li className={`border-l-4 bg-receipt ${danger ? "border-danger" : "border-line"}`}>
+    <li id={`c-${t.id}`} className={`border-l-4 bg-receipt ${danger || deadline.overdue ? "border-danger" : "border-line"}`}>
       <button onClick={onToggle} aria-expanded={open} className="grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-3 px-4 py-3 text-left">
         <category.icon aria-label={category.en} size={20} strokeWidth={1.75} className="mt-0.5" />
         <span>
@@ -358,7 +399,8 @@ function Complaint({ ticket: t, now, open, saving, notify, onToggle, onNotify, o
         <span className="flex items-start gap-2 text-sm whitespace-nowrap">
           <span className="text-right">
             <span className={`block font-medium ${t.status === "resolved" ? "text-done" : ""}`}>{STATUS[t.status]}</span>
-            <span className={danger ? "text-danger" : "text-muted"}>{age(t.createdAt, now)}</span>
+            <span className={`block ${danger ? "text-danger" : "text-muted"}`}>{age(t.createdAt, now)}</span>
+            {due && <span className={`block font-medium ${due.tone === "danger" ? "text-danger" : due.tone === "done" ? "text-done" : "text-muted"}`}>{due.text}</span>}
           </span>
           <ChevronDown aria-hidden size={18} strokeWidth={1.75} className={`mt-0.5 text-muted transition-transform duration-150 ${open ? "rotate-180" : ""}`} />
         </span>
@@ -396,6 +438,11 @@ function Complaint({ ticket: t, now, open, saving, notify, onToggle, onNotify, o
                 </a>
               </Detail>
             )}
+            <Detail label={`Deadline: ${deadline.hours} hours for ${deadline.reason}`} icon={Clock}>
+              <span className={`tabular-nums ${deadline.overdue ? "font-medium text-danger" : ""}`}>
+                {new Date(deadline.dueAt).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}
+              </span>
+            </Detail>
             {t.fields.name && (
               <Detail label="Name" icon={Users}>
                 {t.fields.name}
