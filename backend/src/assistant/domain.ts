@@ -38,6 +38,14 @@ export const FieldsSchema = z.object({
     .string()
     .nullable()
     .describe('One or two sentence summary of the problem, in the user’s own language'),
+  summary_en: z
+    .string()
+    .nullable()
+    .describe(
+      'The problem and place in one short plain English sentence, for officials who may not read the caller’s ' +
+        'language, e.g. "Large pothole on the main road near Shiv temple, Malviya Nagar, Jaipur; two bikes fell". ' +
+        'Write it even when the caller speaks English. Null until the problem is known.',
+    ),
   location: z
     .string()
     .nullable()

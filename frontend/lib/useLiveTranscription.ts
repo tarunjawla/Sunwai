@@ -249,6 +249,7 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
       resetVad();
       sendingRef.current = true;
       setState("listening");
+      signalListening(ctxRef.current);
       void goLive();
     } catch (err) {
       releaseMic();
@@ -350,4 +351,26 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
   const opened = useCallback(() => ctxRef.current !== null, []);
 
   return { hold, now, opened, heardNobody, state, partial, level, error, unsent, start, stop, resend: sendRecording, cancel };
+}
+
+/**
+ * A short soft tone, and a tap on phones that allow it, so people know the mic is
+ * on without looking: outdoors, the screen is often not in view. It plays in the
+ * first 300 ms of the turn, which the pause detector ignores.
+ */
+function signalListening(ctx: AudioContext | null) {
+  navigator.vibrate?.(30); // Android; iPhones don't let web pages vibrate
+  if (!ctx || ctx.state !== "running") return;
+  const now = ctx.currentTime;
+  const tone = ctx.createOscillator();
+  const volume = ctx.createGain();
+  tone.type = "sine";
+  tone.frequency.setValueAtTime(880, now);
+  tone.frequency.exponentialRampToValueAtTime(1320, now + 0.12);
+  volume.gain.setValueAtTime(0.0001, now);
+  volume.gain.exponentialRampToValueAtTime(0.12, now + 0.02);
+  volume.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+  tone.connect(volume).connect(ctx.destination);
+  tone.start(now);
+  tone.stop(now + 0.2);
 }
