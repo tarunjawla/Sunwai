@@ -1,4 +1,4 @@
-import { useRef, useState, type ChangeEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import dynamic from "next/dynamic";
 import { Camera, Check, LocateFixed, Map as MapIcon } from "lucide-react";
 import { api, type Geo, type PhotoCheck, type PlaceAddress } from "@/lib/api";
@@ -24,6 +24,10 @@ interface Props {
   onLocated: (located: Located) => void;
   photoAdded: boolean;
   located: boolean;
+  /** The caller asked by voice: take the GPS, or open the map. Each new id acts once. */
+  request?: { kind: "gps" | "map"; id: number } | null;
+  /** A voice request ended: located (true), or the caller closed the map (false). */
+  onVoiceDone?: (located: boolean) => void;
 }
 
 /** Ask the phone where it is: precise first, then a rough fix, which works indoors. */
@@ -40,11 +44,23 @@ function whereAmI(): Promise<GeolocationPosition> {
  * or from a pin the caller places on a map when GPS can't find them. Nothing is
  * required, so a refusal just leaves the complaint as it is.
  */
-export function AddEvidence({ conversationId, say, spokenPlaces, onPhoto, onLocated, photoAdded, located }: Props) {
+export function AddEvidence({ conversationId, say, spokenPlaces, onPhoto, onLocated, photoAdded, located, request, onVoiceDone }: Props) {
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState<"photo" | "place" | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [map, setMap] = useState<{ center: Point | null } | null>(null);
+  // Set while a request made by voice is being handled, so the conversation can carry on after it.
+  const byVoice = useRef(false);
+  const handled = useRef<number | null>(null);
+  useEffect(() => {
+    if (!request || handled.current === request.id) return;
+    handled.current = request.id;
+    byVoice.current = true;
+    if (request.kind === "gps") void addPlace();
+    else void openMap(null);
+    // The functions read the latest props; only a new request should act.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [request]);
 
   async function addPhoto(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -69,6 +85,10 @@ export function AddEvidence({ conversationId, say, spokenPlaces, onPhoto, onLoca
       const { address } = await api.addLocation(conversationId, geo);
       onLocated({ address, source: geo.source ?? "gps" });
       setProblem(null);
+      if (byVoice.current) {
+        byVoice.current = false;
+        onVoiceDone?.(true);
+      }
     } catch {
       setProblem(say("जगह नहीं भेज पाए। फिर कोशिश करें।", "The location couldn't be sent. Try again."));
     } finally {
@@ -104,7 +124,10 @@ export function AddEvidence({ conversationId, say, spokenPlaces, onPhoto, onLoca
       await openMap(
         null,
         denied
-          ? say("जगह की अनुमति नहीं मिली। नक्शे पर पिन लगा दीजिए।", "No permission for the location. Place the pin on the map instead.")
+          ? say(
+              "जगह की अनुमति नहीं मिली। अनुमति देने के लिए पता-बार में बाईं ओर के निशान पर टैप करें, या अभी नक्शे पर पिन लगा दीजिए।",
+              "No permission for the location. To allow it, tap the icon at the left of the address bar, or place the pin on the map now.",
+            )
           : say("जगह अपने-आप नहीं मिली। नक्शे पर पिन लगा दीजिए।", "Couldn't find your location. Place the pin on the map instead."),
       );
     }
@@ -136,7 +159,13 @@ export function AddEvidence({ conversationId, say, spokenPlaces, onPhoto, onLoca
         <MapPicker
           center={map.center}
           say={say}
-          onClose={() => setMap(null)}
+          onClose={() => {
+            setMap(null);
+            if (byVoice.current) {
+              byVoice.current = false;
+              onVoiceDone?.(false);
+            }
+          }}
           onPick={(point) => {
             setMap(null);
             void send({ ...point, accuracy: null, source: "map" });
