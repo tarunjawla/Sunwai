@@ -1,11 +1,12 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
-import { randomInt } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import { literal, UniqueConstraintError, type Transaction } from 'sequelize';
 import { Ticket, type TicketStatus } from './ticket.model.js';
 import { TicketEvent } from './ticket-event.model.js';
+import { Photo } from './photo.model.js';
 import { NotifyService, type NotifyResult } from '../notify/notify.service.js';
-import { chooseDepartment, departmentOf, type DepartmentKey } from '../assistant/departments.js';
+import { chooseDepartment, departmentOf, type DepartmentKey, type FiledFields, type Geo } from '../assistant/departments.js';
 import { DOMAIN, type DomainFields } from '../assistant/domain.js';
 
 const STATUS_TEXT: Record<TicketStatus, { hi: string; en: string }> = {
@@ -24,6 +25,7 @@ export class TicketsService {
   constructor(
     @InjectModel(Ticket) private readonly tickets: typeof Ticket,
     @InjectModel(TicketEvent) private readonly events: typeof TicketEvent,
+    @InjectModel(Photo) private readonly photos: typeof Photo,
     private readonly notify: NotifyService,
   ) {}
 
@@ -39,13 +41,16 @@ export class TicketsService {
     transaction?: Transaction,
   ): Promise<Ticket> {
     const filed = { ...fields, department: chooseDepartment(fields) };
+    const id = randomUUID();
+    const photo = await this.photos.findOne({ where: { conversationId }, attributes: ['id'], transaction });
+    const photoUrl = photo ? photoPath(id) : null;
     const prefix = DOMAIN.smsBrand.slice(0, 3).toUpperCase();
     for (let tries = 1; ; tries++) {
       const reference = `${prefix}-${randomInt(100_000, 1_000_000)}`;
       try {
         return await this.tickets.sequelize!.transaction({ transaction }, (savepoint) =>
           this.tickets.create(
-            { reference, fields: filed, phone: fields.phone, language, conversationId },
+            { id, reference, fields: filed, phone: fields.phone, language, conversationId, photoUrl },
             { transaction: savepoint },
           ),
         );
@@ -71,6 +76,34 @@ export class TicketsService {
       department: departmentOf(t.fields),
       events: events.filter((e) => e.ticketId === t.id),
     }));
+  }
+
+  /** For "what happened to my complaint?": by reference, or every one filed from a phone number, newest first. */
+  async findForStatus(query: { reference: string } | { phone: string }) {
+    const where = 'reference' in query ? { reference: query.reference } : { phone: query.phone };
+    return this.tickets.findAll({ where, order: [['createdAt', 'DESC']], limit: 20 });
+  }
+
+  /** One photo per conversation: a new one replaces the last. Also shown on the complaint if it is already filed. */
+  async savePhoto(conversationId: string, ticketId: string | null, mime: string, data: Buffer) {
+    await this.photos.sequelize!.transaction(async (transaction) => {
+      await this.photos.destroy({ where: { conversationId }, transaction });
+      await this.photos.create({ conversationId, mime, data }, { transaction });
+      if (ticketId) await this.tickets.update({ photoUrl: photoPath(ticketId) }, { where: { id: ticketId }, transaction });
+    });
+  }
+
+  async photoOf(ticketId: string) {
+    const ticket = await this.get(ticketId);
+    const photo = ticket.conversationId ? await this.photos.findOne({ where: { conversationId: ticket.conversationId } }) : null;
+    if (!photo) throw new NotFoundException('No photo for this complaint');
+    return photo;
+  }
+
+  /** A location shared after filing is added to the complaint too. */
+  async setGeo(ticketId: string, geo: Geo) {
+    const ticket = await this.get(ticketId);
+    await ticket.update({ fields: { ...ticket.fields, geo } as FiledFields });
   }
 
   async get(idOrReference: string) {
@@ -138,3 +171,6 @@ export class TicketsService {
       : `${DOMAIN.smsBrand}: आपकी शिकायत ${ticket.reference} ${text.hi}।`;
   }
 }
+
+/** Where the dashboard fetches a complaint's photo. */
+const photoPath = (ticketId: string) => `/tickets/${ticketId}/photo`;

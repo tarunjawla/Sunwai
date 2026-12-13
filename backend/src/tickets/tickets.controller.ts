@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, StreamableFile, UseGuards } from '@nestjs/common';
 import { IsBoolean, IsIn, IsOptional } from 'class-validator';
 import { TicketsService } from './tickets.service.js';
 import { PasscodeGuard } from './passcode.guard.js';
@@ -30,6 +30,12 @@ export class TicketsController {
   @Get()
   list() {
     return this.tickets.list();
+  }
+
+  @Get(':id/photo')
+  async photo(@Param('id', ParseUUIDPipe) id: string) {
+    const photo = await this.tickets.photoOf(id);
+    return new StreamableFile(photo.data, { type: photo.mime });
   }
 
   /** Accepts the UUID or the spoken reference, e.g. "SUN-482113". */

@@ -43,10 +43,10 @@ describe('checkTurn', () => {
     expect(out.reply).toContain('दस अंक');
   });
 
-  it.each(['3020', '012345'])('asks again for the invalid PIN code %s and drops it', (pincode) => {
+  it.each(['3020', '012345'])('drops the invalid PIN code %s without asking again', (pincode) => {
     const out = checkTurn({ stage: 'collecting', fields: {} }, turn({ stage: 'confirming' }, { pincode }));
-    expect(out).toMatchObject({ stage: 'collecting', fields: { pincode: null } });
-    expect(out.reply).toContain('पिन कोड');
+    expect(out.fields.pincode).toBeNull();
+    expect(out.reply).not.toMatch(/PIN|पिन/);
   });
 
   it('asks once what kind of road it is, then files without it', () => {

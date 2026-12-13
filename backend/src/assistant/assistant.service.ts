@@ -10,7 +10,18 @@ import { QueuePerKey } from '../common/queue-per-key.js';
 import { retryOnce } from '../common/retry.js';
 import { SarvamService } from '../speech/sarvam.service.js';
 import { TicketsService } from '../tickets/tickets.service.js';
-import { departmentOf, type Department } from './departments.js';
+import { departmentOf, type Department, type FiledFields, type Geo } from './departments.js';
+import {
+  languageOfText,
+  notFoundReply,
+  spokenReference,
+  STATUS_ASK,
+  statusQuery,
+  statusReply,
+  waitingForNumber,
+  type FoundTicket,
+  type StatusAnswer,
+} from './status-lookup.js';
 import type { DomainFields } from './domain.js';
 
 export interface TurnResponse {
@@ -25,6 +36,8 @@ export interface TurnResponse {
   ticket: { id: string; reference: string } | null;
   /** Who usually handles this, once everything needed to tell is known. */
   department: Department | null;
+  /** The answer to "what happened to my complaint?", for the screen. */
+  lookup?: StatusAnswer | null;
   timings: { llmMs: number; ttsMs: number };
 }
 
@@ -95,9 +108,15 @@ export class AssistantService {
       : await this.conversations.create({});
     if (!convo) throw new NotFoundException('Conversation not found');
 
+    const status = await this.answerStatus(convo, text, turnId);
+    if (status) return status;
+
     const started = Date.now();
     const result = checkTurn(convo, await this.understand(convo, text));
     const llmMs = Date.now() - started;
+    // The AI never sees or returns the phone's location, so it is carried over here.
+    const geo = (convo.fields as FiledFields).geo;
+    if (geo) (result.fields as FiledFields).geo = geo;
     const agreed = convo.stage === 'confirming' && result.stage === 'confirmed';
 
     // All or nothing: a crash halfway can't leave a complaint filed that the
@@ -138,6 +157,67 @@ export class AssistantService {
     });
   }
 
+  /** "What happened to my complaint?": looked up and worded in code, with no AI. Null if the turn is about something else. */
+  private async answerStatus(convo: Conversation, text: string, turnId?: string): Promise<Answer | null> {
+    const lastTurn = convo.turns.at(-1);
+    const waiting = waitingForNumber(lastTurn?.role === 'assistant' ? lastTurn.text : undefined);
+    const free = !convo.fields.description || convo.stage === 'confirmed' || convo.stage === 'cancelled';
+    const query = statusQuery(text, { awaiting: waiting.awaiting, free });
+    if (!query) return null;
+
+    const lang = convo.language ? langOf(convo.language) : languageOfText(text);
+    let reply = STATUS_ASK[lang];
+    let lookup: StatusAnswer | null = null;
+    if (query !== 'ask') {
+      const found = 'nothing' in query ? [] : await this.tickets.findForStatus(query);
+      if (found.length) ({ reply, lookup } = statusReply(found as FoundTicket[], 'phone' in query, lang));
+      else reply = notFoundReply(waiting.misses, lang);
+    }
+    const language = lang === 'en' ? 'en-IN' : 'hi-IN';
+    return this.conversations.sequelize!.transaction(async (transaction) => {
+      await convo.update(
+        { turns: [...convo.turns, { role: 'user', text }, { role: 'assistant', text: reply }], language },
+        { transaction },
+      );
+      const answer: Answer = {
+        conversationId: convo.id,
+        stage: convo.stage,
+        fields: convo.fields,
+        reply,
+        replyLanguage: language,
+        ticket: null,
+        department: null,
+        lookup,
+        timings: { llmMs: 0, ttsMs: 0 },
+      };
+      if (turnId) await this.receipts.create({ turnId, answer }, { transaction });
+      return answer;
+    });
+  }
+
+  /** A photo of the problem, from the phone's camera. */
+  async addPhoto(conversationId: string, mime: string, data: Buffer) {
+    const convo = await this.recent(conversationId);
+    await this.tickets.savePhoto(convo.id, convo.ticketId, mime, data);
+    return { ok: true };
+  }
+
+  /** The phone's location, shared by the caller with one tap. */
+  async addLocation(conversationId: string, geo: Geo) {
+    const convo = await this.recent(conversationId);
+    await convo.update({ fields: { ...convo.fields, geo } as FiledFields });
+    if (convo.ticketId) await this.tickets.setGeo(convo.ticketId, geo);
+    return { ok: true };
+  }
+
+  private async recent(conversationId: string) {
+    const convo = await this.conversations.findByPk(conversationId);
+    if (!convo || Date.now() - convo.updatedAt.getTime() > RESUME_WITHIN_MS) {
+      throw new NotFoundException('Conversation not found');
+    }
+    return convo;
+  }
+
   /**
    * Someone can report a second problem in the same conversation, which gets its
    * own ticket. Saying yes twice to the same one returns the ticket it already has.
@@ -166,7 +246,7 @@ export class AssistantService {
   private async understand(convo: Conversation, text: string): Promise<TurnResult> {
     try {
       return await retryOnce(() =>
-        this.llm.runTurn(convo.turns, convo.fields, convo.stage, text, convo.language),
+        this.llm.runTurn(convo.turns, withoutGeo(convo.fields), convo.stage, text, convo.language),
       );
     } catch (err) {
       if (err instanceof ServiceUnavailableException) throw err; // no key: a setup problem, say so
@@ -188,6 +268,12 @@ export class AssistantService {
  */
 function withPhone(reply: string, phone: string | null | undefined, language: string): string {
   return reply.replace(/\{phone\}/g, spokenDigits(phone ?? '', language));
+}
+
+/** The AI only needs what was said, not coordinates. */
+function withoutGeo(fields: Partial<FiledFields>): Partial<DomainFields> {
+  const { geo: _geo, ...rest } = fields;
+  return rest;
 }
 
 function settledDepartment(stage: Conversation['stage'], fields: Partial<DomainFields>): Department | null {
@@ -218,9 +304,3 @@ export function spokenDigits(digits: string, language: string): string {
   return `${spoken.slice(0, 5).join(' ')}, ${spoken.slice(5).join(' ')}`;
 }
 
-function spokenReference(reference: string, language: string): string {
-  const spaced = reference.replace('-', ' ').split('').join(' ').replace(/\s+/g, ' ');
-  return language.startsWith('en')
-    ? `Your reference number is ${spaced}.`
-    : `आपका reference number है ${spaced}.`;
-}

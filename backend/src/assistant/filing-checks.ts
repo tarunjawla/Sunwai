@@ -15,17 +15,12 @@ const ASK: Record<string, Record<Lang, string>> = {
   description: { hi: 'समस्या क्या है, थोड़ा बताइए?', en: 'What exactly is the problem?' },
   location: { hi: 'ये समस्या ठीक किस जगह पर है?', en: 'Where exactly is the problem?' },
   city: { hi: 'ये जगह किस शहर में है?', en: 'Which city is this in?' },
-  phone: { hi: 'आपका दस अंकों का मोबाइल नंबर क्या है?', en: 'What is your ten digit mobile number?' },
+  phone: { hi: 'आपका दस अंकों का मोबाइल नंबर क्या है? ये सिर्फ़ अधिकारियों को दिखेगा।', en: 'What is your ten digit mobile number? Only officials will see it.' },
 };
 
 const BAD_PHONE: Record<Lang, string> = {
   hi: 'ये मोबाइल नंबर सही नहीं लग रहा। कृपया पूरे दस अंक फिर से बताइए?',
   en: "That mobile number doesn't look right. Could you say all ten digits again?",
-};
-
-const BAD_PIN: Record<Lang, string> = {
-  hi: 'पिन कोड छह अंकों का होता है। फिर से बताइए? नहीं पता तो कोई बात नहीं।',
-  en: "A PIN code has six digits. Could you say it again? It's fine if you don't know it.",
 };
 
 const ASK_ROAD: Record<Lang, string> = {
@@ -71,10 +66,8 @@ export function checkTurn(
     return { ...turn, fields: { ...fields, road_type: 'unknown' }, stage: 'collecting', reply: ASK_ROAD[lang] };
   }
 
-  // Dropped, so someone who doesn't know the right one isn't asked forever.
-  if (digitsOf(fields.pincode) && !/^[1-9]\d{5}$/.test(digitsOf(fields.pincode))) {
-    return { ...turn, fields: { ...fields, pincode: null }, stage: 'collecting', reply: BAD_PIN[lang] };
-  }
+  // Optional and never asked for, so one that can't be right is dropped instead of asked again.
+  if (digitsOf(fields.pincode) && !/^[1-9]\d{5}$/.test(digitsOf(fields.pincode))) fields.pincode = null;
 
   // The numbers must be the ones the user heard, or they need to hear them again.
   const heard =
