@@ -26,6 +26,8 @@ export interface Answer {
   department: Department | null;
   /** The answer to "what happened to my complaint?". */
   lookup?: Lookup | null;
+  /** The caller asked the app to take the phone's location, or to open the map. */
+  action?: "gps" | "map" | null;
 }
 
 /** A complaint found by its number or phone, with only what is safe to show anyone. */

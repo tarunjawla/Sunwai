@@ -52,6 +52,14 @@ describe('AssistantService', () => {
     expect(t.tickets.create).not.toHaveBeenCalled();
   });
 
+  it('takes the phone\'s location when asked, without the AI', async () => {
+    const t = setup();
+    const answer = await t.say('मेरी current location use करें');
+    expect(answer).toMatchObject({ action: 'gps', reply: expect.stringContaining('getting your location') });
+    expect(t.llm.runTurn).not.toHaveBeenCalled();
+    expect((await t.say('Open the map, I will drag the pin')).action).toBe('map');
+  });
+
   it('names the department, but only once the complaint is complete', async () => {
     const t = setup();
     expect(await t.say('yes')).toMatchObject({ department: { key: 'nhai' }, reply: expect.stringContaining('usually handled by NHAI') });

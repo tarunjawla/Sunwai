@@ -78,7 +78,7 @@ export default function TalkPage() {
       <main
         className={`mx-auto flex w-full max-w-4xl flex-1 flex-col gap-4 px-4 pt-4 short:gap-3 short:pt-2 sideways:pb-4 ${hasDetails ? "md:grid md:grid-cols-[minmax(0,1fr)_22rem] md:items-start md:gap-10 md:pt-12 short:md:pt-4 sideways:flex" : ""}`}
       >
-        {(hasDetails || lookup) && (
+        {(hasDetails || lookup || (last && talk.locationAsk)) && (
           <div className="md:order-last sideways:order-none">
             {lookup && <StatusCard lookup={lookup} say={say} />}
             {hasDetails && (
@@ -91,7 +91,7 @@ export default function TalkPage() {
                 located={mine?.located}
               />
             )}
-            {hasDetails && last.stage !== "cancelled" && (
+            {last && last.stage !== "cancelled" && (hasDetails || talk.locationAsk) && (
               <AddEvidence
                 conversationId={last.conversationId}
                 say={say}
@@ -104,6 +104,14 @@ export default function TalkPage() {
                 ].filter(Boolean)}
                 onPhoto={(photo, check) => setExtra({ photo, check })}
                 onLocated={(located) => setExtra({ located })}
+                request={talk.locationAsk}
+                onVoiceDone={(added) =>
+                  talk.sendText(
+                    added
+                      ? say("मैंने अपनी जगह जोड़ दी है।", "I've added my location.")
+                      : say("नक्शा रहने दीजिए, जगह बोलकर बता देते हैं।", "Never mind the map, I'll say the place."),
+                  )
+                }
               />
             )}
             {filed && <ShareReceipt answer={last} say={say} />}

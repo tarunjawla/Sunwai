@@ -27,6 +27,7 @@ import {
 } from './status-lookup.js';
 import { FieldsSchema, type DomainFields } from './domain.js';
 import { Geocoder } from '../geo/geocoder.service.js';
+import { locationReply, locationRequest, type LocationRequest } from './location-request.js';
 
 export interface TurnResponse {
   conversationId: string;
@@ -43,6 +44,8 @@ export interface TurnResponse {
   department: Department | null;
   /** The answer to "what happened to my complaint?", for the screen. */
   lookup?: StatusAnswer | null;
+  /** Something only the app can do: take the phone's location, or open the map. */
+  action?: LocationRequest | null;
   timings: { llmMs: number; ttsMs: number };
 }
 
@@ -115,12 +118,18 @@ export class AssistantService {
       : await this.conversations.create({});
     if (!convo) throw new NotFoundException('Conversation not found');
 
+    const wants = convo.stage === 'cancelled' ? null : locationRequest(text);
+    if (wants) {
+      const lang = convo.language ? langOf(convo.language) : languageOfText(text);
+      return this.answerInCode(convo, text, locationReply(wants, lang), lang === 'en' ? 'en-IN' : 'hi-IN', turnId, wants);
+    }
+
     const status = await this.answerStatus(convo, text, turnId);
     if (status) return status;
 
     if (numbersDisagree(text, heardAgain)) {
       this.logger.warn('The two readings of a phone number differ: asking again');
-      return this.replyInCode(convo, text, askNumberAgain(convo.language), convo.language ?? 'hi-IN', turnId);
+      return this.answerInCode(convo, text, askNumberAgain(convo.language), convo.language ?? 'hi-IN', turnId);
     }
 
     const started = Date.now();
@@ -259,6 +268,9 @@ export class AssistantService {
       const filled: Partial<DomainFields> = {};
       if (address?.postcode && !convo.fields.pincode) filled.pincode = address.postcode;
       if (address?.city && !convo.fields.city) filled.city = address.city;
+      // "Use my location" with no place said yet: the map's road and area become the place.
+      const near = [address?.road, address?.area].filter(Boolean).join(', ');
+      if (near && !convo.fields.location) filled.location = near;
       const details = { geo: { ...geo, address }, ...filled };
       await convo.update({ fields: { ...convo.fields, ...details } as FiledFields });
       if (convo.ticketId) await this.tickets.addDetails(convo.ticketId, details);
@@ -270,13 +282,8 @@ export class AssistantService {
     return this.tickets.proofOf(reference.toUpperCase());
   }
 
-  /** Where a spoken place is, to open the map there. */
-  findPlace(query: string) {
-    return this.geocoder.search(query);
-  }
-
-  /** A reply worded by code, with no AI: the turn is saved and nothing else changes. */
-  private replyInCode(convo: Conversation, text: string, reply: string, language: string, turnId?: string): Promise<Answer> {
+  /** A reply worded by code, with no AI, optionally asking the app to act. The turn is saved; nothing else changes. */
+  private answerInCode(convo: Conversation, text: string, reply: string, language: string, turnId?: string, action?: LocationRequest): Promise<Answer> {
     return this.conversations.sequelize!.transaction(async (transaction) => {
       await convo.update({ turns: [...convo.turns, { role: 'user', text }, { role: 'assistant', text: reply }], language }, { transaction });
       const answer: Answer = {
@@ -287,11 +294,17 @@ export class AssistantService {
         replyLanguage: language,
         ticket: null,
         department: null,
+        action: action ?? null,
         timings: { llmMs: 0, ttsMs: 0 },
       };
       if (turnId) await this.receipts.create({ turnId, answer }, { transaction });
       return answer;
     });
+  }
+
+  /** Where a spoken place is, to open the map there. */
+  findPlace(query: string) {
+    return this.geocoder.search(query);
   }
 
   private async recent(conversationId: string) {
