@@ -90,5 +90,13 @@ export function usePlayer() {
     [getElement],
   );
 
-  return { playing, unlock, play, stop };
+  /** Runs `done` once everything queued has played, or now if nothing is playing. */
+  const then = useCallback((done: () => void) => {
+    const el = element.current;
+    const busy = queue.current.length > 0 || Boolean(el && el.src !== SILENCE && !el.paused && !el.ended);
+    if (busy) whenDone.current = done;
+    else done();
+  }, []);
+
+  return { playing, unlock, play, stop, then };
 }

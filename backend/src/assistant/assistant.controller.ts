@@ -38,6 +38,11 @@ class TurnDto {
   @MaxLength(4000)
   heardAgain?: string;
 
+  /** Voice only the first sentence; the app voices the rest while it plays. */
+  @IsOptional()
+  @IsBoolean()
+  firstVoiceOnly?: boolean;
+
   /** Set false to skip text-to-speech (e.g. for tests). */
   @IsOptional()
   @IsBoolean()
@@ -71,7 +76,7 @@ export class AssistantController {
 
   @Post('turn')
   turn(@Body() dto: TurnDto) {
-    return this.assistant.turn(dto.conversationId, dto.text, dto.speak ?? true, dto.turnId, dto.heardAgain);
+    return this.assistant.turn(dto.conversationId, dto.text, dto.speak ?? true, dto.turnId, dto.heardAgain, dto.firstVoiceOnly);
   }
 
   /** Phones shrink photos before sending; 6 MB still allows one that wasn't. */

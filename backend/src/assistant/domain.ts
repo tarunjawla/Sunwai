@@ -49,7 +49,8 @@ export const FieldsSchema = z.object({
     .describe(
       'The problem and place in one short plain English sentence, for officials who may not read the caller’s ' +
         'language, e.g. "Large pothole on the main road near Shiv temple, Malviya Nagar, Jaipur; two bikes fell". ' +
-        'Write it even when the caller speaks English. Null until the problem is known.',
+        'Write it even when the caller speaks English. Only fill it from the read-back on (stage confirming or ' +
+        'confirmed); null before that, which keeps earlier replies faster.',
     ),
   location: z
     .string()
