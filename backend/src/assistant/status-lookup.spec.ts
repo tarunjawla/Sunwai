@@ -1,4 +1,4 @@
-import { referenceIn, statusQuery, statusReply, waitingForNumber, STATUS_ASK, notFoundReply } from './status-lookup.js';
+import { referenceIn, statusQuery, statusReply, verdictOn, waitingForNumber, STATUS_ASK, notFoundReply } from './status-lookup.js';
 
 const free = { awaiting: false, free: true };
 const busy = { awaiting: false, free: false };
@@ -12,6 +12,8 @@ describe('status lookup', () => {
     expect(statusQuery('मेरी शिकायत SUN 817770 का क्या हुआ?', free)).toEqual({ reference: 'SUN-817770' });
     expect(statusQuery('What is the status of my complaint? My number is 98765 43210', free)).toEqual({ phone: '9876543210' });
     expect(statusQuery('मेरी शिकायत का क्या हुआ?', free)).toBe('ask');
+    expect(statusQuery('What happened to my complaint?', free)).toBe('ask');
+    expect(statusQuery('What happened to my complaint SUN-817770?', free)).toEqual({ reference: 'SUN-817770' });
   });
 
   it('never mistakes a new complaint for a status question', () => {
@@ -43,5 +45,17 @@ describe('status lookup', () => {
     expect(reply).not.toMatch(/शिव मंदिर|9876|नौ आठ/);
     expect(lookup).toMatchObject({ reference: 'SUN-222222', status: 'in_progress', count: 2 });
     expect(statusReply([t('SUN-111111', 'open', 2)], false, 'en').reply).toMatch(/^Complaint S U N 1 1 1 1 1 1, filed on 2 December\. It hasn't been picked up yet\./);
+  });
+
+  it('after "fixed", asks whether it really is, and reads the answer', () => {
+    const fixed = { reference: 'SUN-333333', status: 'resolved' as const, createdAt: new Date(Date.UTC(2026, 11, 13, 6)), fields: { category: 'roads', proofAt: '2026-12-13' } as never };
+    const { reply, lookup } = statusReply([fixed], false, 'hi');
+    expect(reply).toContain('ठीक कर दी गई');
+    expect(reply).toContain('फ़ोटो');
+    expect(lookup.proof).toBe(true);
+    expect(verdictOn(reply, 'नहीं हुआ, अभी भी वैसा ही है')).toEqual({ reference: 'SUN-333333', fixed: false });
+    expect(verdictOn(reply, 'हाँ ठीक हो गया')).toEqual({ reference: 'SUN-333333', fixed: true });
+    expect(verdictOn(reply, 'एक नई शिकायत करनी है')).toBeNull();
+    expect(verdictOn('ये सड़क हाईवे है?', 'नहीं')).toBeNull();
   });
 });

@@ -4,8 +4,9 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { Camera, ChevronDown, Landmark, LocateFixed, MapPin, Phone, Search, Users } from "lucide-react";
 import { Logo } from "@/components/Logo";
-import { api, ApiError, savePasscode, type Geo, type Ticket, type TicketEvent, type TicketStatus } from "@/lib/api";
+import { api, ApiError, savePasscode, type Geo, type PhotoCheck, type Ticket, type TicketEvent, type TicketStatus } from "@/lib/api";
 import { categoryOf } from "@/lib/categories";
+import { shrinkPhoto } from "@/lib/shrinkPhoto";
 import { DEPARTMENTS, DEPARTMENT_KEYS, type DepartmentKey } from "@/lib/departments";
 
 const STATUS: Record<TicketStatus, string> = {
@@ -146,10 +147,20 @@ function Complaints({ tickets, updatedAt: now, stale, message, setMessage, showE
   const departments = DEPARTMENT_KEYS.filter((key) => tickets.some((t) => t.department.key === key));
   const inScope = tickets.filter((t) => (!city || t.fields.city === city) && (!department || t.department.key === department));
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  const shown = inScope.filter((t) => {
-    const text = [t.reference, t.phone, ...Object.values(t.fields), categoryOf(t.fields.category).hi, t.department.hi, t.department.en].join(" ").toLowerCase();
+  const matching = inScope.filter((t) => {
+    const text = [t.reference, t.phone, ...Object.values(t.fields).filter((v) => typeof v === "string"), categoryOf(t.fields.category).hi, t.department.hi, t.department.en].join(" ").toLowerCase();
     return inView[view](t) && words.every((w) => text.includes(w));
   });
+  // Reports of the same spot show as one, under the first, with how many people made them.
+  const spot = new Map<string, Ticket[]>();
+  for (const t of tickets) spot.set(firstOf(t), [...(spot.get(firstOf(t)) ?? []), t]);
+  const listed = new Set(matching.map((t) => t.reference));
+  const priority = (t: Ticket) => (isDangerous(t) ? 0 : (spot.get(firstOf(t))?.length ?? 1) >= 3 ? 1 : 2);
+  const shown = matching
+    .filter((t) => firstOf(t) === t.reference || !listed.has(firstOf(t)))
+    .map((t, i) => [t, i] as const)
+    .sort(([a, i], [b, j]) => priority(a) - priority(b) || i - j)
+    .map(([t]) => t);
 
   /** One change at a time per complaint, and the result is always said. */
   async function act(t: Ticket, work: () => Promise<string>) {
@@ -171,6 +182,11 @@ function Complaints({ tickets, updatedAt: now, stale, message, setMessage, showE
     });
   const changeDepartment = (t: Ticket, key: DepartmentKey) =>
     act(t, async () => `department is now ${(await api.changeDepartment(t.id, key)).department.en}`);
+  const addProof = (t: Ticket, photo: File) =>
+    act(t, async () => {
+      await api.addProof(t.id, await shrinkPhoto(photo));
+      return "photo of the fix added";
+    });
   const resend = (t: Ticket) =>
     act(t, async () => ((await api.resendMessage(t.id)).notification?.ok ? "message sent" : "the message still wasn't sent"));
 
@@ -267,6 +283,8 @@ function Complaints({ tickets, updatedAt: now, stale, message, setMessage, showE
             onStatus={(status) => void changeStatus(t, status)}
             onDepartment={(key) => void changeDepartment(t, key)}
             onResend={() => void resend(t)}
+            sameSpot={(spot.get(firstOf(t)) ?? [t]).filter((o) => o.id !== t.id).map((o) => o.reference)}
+            onProof={(photo) => void addProof(t, photo)}
           />
         ))}
       </ul>
@@ -279,7 +297,22 @@ function Complaints({ tickets, updatedAt: now, stale, message, setMessage, showE
   );
 }
 
+/** Details the dashboard reads that aren't plain text. */
+interface Extra {
+  geo?: Geo;
+  photo_check?: PhotoCheck;
+  groupOf?: string;
+  proofAt?: string;
+  reopened?: number;
+}
+const extra = (t: Ticket) => t.fields as unknown as Extra;
+/** The first report of the same spot, or the complaint itself. */
+const firstOf = (t: Ticket) => extra(t).groupOf ?? t.reference;
+
 interface ComplaintProps {
+  /** Other complaints about the same spot. */
+  sameSpot: string[];
+  onProof: (photo: File) => void;
   ticket: Ticket;
   now: number;
   open: boolean;
@@ -292,8 +325,8 @@ interface ComplaintProps {
   onResend: () => void;
 }
 
-function Complaint({ ticket: t, now, open, saving, notify, onToggle, onNotify, onStatus, onDepartment, onResend }: ComplaintProps) {
-  const geo = (t.fields as unknown as { geo?: Geo }).geo;
+function Complaint({ ticket: t, now, open, saving, notify, onToggle, onNotify, onStatus, onDepartment, onResend, sameSpot, onProof }: ComplaintProps) {
+  const { geo, photo_check: check, proofAt, reopened } = extra(t);
   const category = categoryOf(t.fields.category);
   const danger = isDangerous(t);
   const place = [t.fields.location, t.fields.city].filter(Boolean).join(", ");
@@ -317,6 +350,10 @@ function Complaint({ ticket: t, now, open, saving, notify, onToggle, onNotify, o
           <span className={`block text-sm ${t.department.key === "undecided" ? "font-medium text-stamp" : "text-muted"}`}>
             {t.department.key === "undecided" ? "Choose a department" : t.department.en}
           </span>
+          {sameSpot.length > 0 && (
+            <span className="block text-sm font-medium text-stamp">{sameSpot.length + 1} people reported this spot</span>
+          )}
+          {Boolean(reopened) && t.status === "open" && <span className="block text-sm font-medium text-danger">Reopened: the citizen says it isn&apos;t fixed</span>}
         </span>
         <span className="flex items-start gap-2 text-sm whitespace-nowrap">
           <span className="text-right">
@@ -365,7 +402,21 @@ function Complaint({ ticket: t, now, open, saving, notify, onToggle, onNotify, o
               </Detail>
             )}
           </dl>
+          {geo?.address && (
+            <p className="text-sm text-muted">
+              {geo.source === "map" ? "Pin placed by the caller" : "Phone's location"}:{" "}
+              {[geo.address.road, geo.address.area, geo.address.ward && `ward ${geo.address.ward}`, geo.address.city, geo.address.postcode].filter(Boolean).join(", ")}
+            </p>
+          )}
+          {sameSpot.length > 0 && <p className="text-sm">Also reported as {sameSpot.join(", ")}. Changing the status changes all of them.</p>}
           {t.photoUrl && <TicketPhoto path={t.photoUrl} />}
+          {check && (
+            <p className={`text-sm ${check.danger ? "font-medium text-danger" : "text-muted"}`}>
+              Photo shows: {check.shows}
+              {check.hazards.length > 0 && `. Danger: ${check.hazards.join(", ")}`}
+              {check.matches === "no" && ". It doesn't match what was said."}
+            </p>
+          )}
 
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span aria-hidden className="flex items-center gap-2 text-sm text-muted">
@@ -395,6 +446,22 @@ function Complaint({ ticket: t, now, open, saving, notify, onToggle, onNotify, o
                 </button>
               ))}
             </div>
+            <label className="flex min-h-11 w-fit cursor-pointer items-center gap-2 text-sm font-medium underline underline-offset-4">
+              <Camera aria-hidden size={16} strokeWidth={1.75} />
+              {proofAt ? "Replace the photo of the fix" : "Add a photo of the fix"}
+              <input
+                type="file"
+                accept="image/*"
+                disabled={saving}
+                className="sr-only"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  if (file) onProof(file);
+                }}
+              />
+            </label>
+            {proofAt && <TicketPhoto key={proofAt} path={`/tickets/${t.id}/proof`} alt="Photo of the fix" />}
             <label className="flex min-h-11 items-center gap-2 text-sm">
               <input type="checkbox" checked={notify} onChange={(e) => onNotify(e.target.checked)} className="size-5 accent-ink" />
               Tell the citizen by SMS when I change the status (about ₹7 each)
@@ -464,8 +531,9 @@ function HistoryLine({ at, children }: { at: string; children: React.ReactNode }
 }
 
 function describe(e: TicketEvent): string {
-  if (e.kind === "status") return `Marked ${STATUS[e.status].toLowerCase()}`;
+  if (e.kind === "status") return `Marked ${STATUS[e.status].toLowerCase()}${e.detail ? ` (${e.detail.toLowerCase()})` : ""}`;
   if (e.kind === "department") return `Department changed to ${e.detail}`;
+  if (e.kind === "proof" || e.kind === "citizen") return e.detail ?? "";
   const channel = e.channel === "whatsapp" ? "WhatsApp message" : "SMS";
   return e.ok ? `${channel} sent: ${STATUS[e.status].toLowerCase()}` : `Message not sent${e.detail ? `: ${e.detail.replaceAll('"', "")}` : ""}`;
 }
@@ -481,7 +549,7 @@ function age(from: string, now: number): string {
 }
 
 /** The caller's photo. It needs the passcode, so it is fetched and shown from memory. */
-function TicketPhoto({ path }: { path: string }) {
+function TicketPhoto({ path, alt = "Photo the caller took of the problem" }: { path: string; alt?: string }) {
   const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -499,7 +567,7 @@ function TicketPhoto({ path }: { path: string }) {
   return (
     <a href={url} target="_blank" rel="noreferrer" className="block w-fit">
       {/* eslint-disable-next-line @next/next/no-img-element -- fetched with the passcode, not a page asset */}
-      <img src={url} alt="Photo the caller took of the problem" className="max-h-64 w-auto max-w-full rounded-md" />
+      <img src={url} alt={alt} className="max-h-64 w-auto max-w-full rounded-md" />
     </a>
   );
 }

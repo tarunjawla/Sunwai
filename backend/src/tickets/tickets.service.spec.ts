@@ -7,12 +7,13 @@ function setup() {
   const tickets = {
     create: vi.fn(async (row: object) => row),
     findOne: async () => ticket,
-    sequelize: { transaction: (...args: unknown[]) => (args.at(-1) as (t: object) => unknown)({}) },
+    findAll: vi.fn(async () => [] as object[]),
+    sequelize: { escape: (v: string) => `'${v}'`, transaction: (...args: unknown[]) => (args.at(-1) as (t: object) => unknown)({}) },
   };
   const events = { create: vi.fn() };
   const photos = { findOne: vi.fn(async () => null as object | null) };
   const notify = { send: vi.fn().mockResolvedValue({ channel: 'sms', ok: true }) };
-  return { ticket, tickets, events, photos, notify, service: new TicketsService(tickets as never, events as never, photos as never, notify as never) };
+  return { ticket, tickets, events, photos, notify, service: new TicketsService(tickets as never, events as never, photos as never, {} as never, notify as never) };
 }
 
 describe('TicketsService', () => {
@@ -29,6 +30,14 @@ describe('TicketsService', () => {
     t.photos.findOne.mockResolvedValueOnce({ id: 'p1' });
     const made = await t.service.create({ phone: '9876543210' } as never, 'en-IN', 'c1');
     expect(made.photoUrl).toBe(`/tickets/${made.id}/photo`);
+  });
+
+  it('joins an open complaint about the same spot', async () => {
+    const t = setup();
+    const near = { category: 'roads', city: 'Jaipur', geo: { lat: 26.85, lng: 75.8156, accuracy: 10 } };
+    t.tickets.findAll.mockResolvedValueOnce([{ reference: 'SUN-200000', fields: { ...near, groupOf: 'SUN-100000' } }]);
+    const made = await t.service.create({ ...near, geo: { lat: 26.8505, lng: 75.8156, accuracy: 20 } } as never, 'hi-IN', 'c1');
+    expect(made.fields.groupOf).toBe('SUN-100000');
   });
 
   it('passes on other database errors', async () => {

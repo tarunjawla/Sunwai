@@ -1,12 +1,14 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
 import { randomInt, randomUUID } from 'node:crypto';
-import { literal, UniqueConstraintError, type Transaction } from 'sequelize';
+import { literal, Op, UniqueConstraintError, type Transaction } from 'sequelize';
 import { Ticket, type TicketStatus } from './ticket.model.js';
 import { TicketEvent } from './ticket-event.model.js';
 import { Photo } from './photo.model.js';
+import { ProofPhoto } from './proof-photo.model.js';
+import { sameSpot } from './same-spot.js';
 import { NotifyService, type NotifyResult } from '../notify/notify.service.js';
-import { chooseDepartment, departmentOf, type DepartmentKey, type FiledFields, type Geo } from '../assistant/departments.js';
+import { chooseDepartment, departmentOf, type DepartmentKey, type FiledFields, type Geo, type PhotoCheck } from '../assistant/departments.js';
 import { DOMAIN, type DomainFields } from '../assistant/domain.js';
 
 const STATUS_TEXT: Record<TicketStatus, { hi: string; en: string }> = {
@@ -26,6 +28,7 @@ export class TicketsService {
     @InjectModel(Ticket) private readonly tickets: typeof Ticket,
     @InjectModel(TicketEvent) private readonly events: typeof TicketEvent,
     @InjectModel(Photo) private readonly photos: typeof Photo,
+    @InjectModel(ProofPhoto) private readonly proofs: typeof ProofPhoto,
     private readonly notify: NotifyService,
   ) {}
 
@@ -40,7 +43,9 @@ export class TicketsService {
     conversationId: string,
     transaction?: Transaction,
   ): Promise<Ticket> {
-    const filed = { ...fields, department: chooseDepartment(fields) };
+    const filed: FiledFields = { ...fields, department: chooseDepartment(fields) };
+    const first = await this.firstAtSameSpot(filed, transaction);
+    if (first) filed.groupOf = first;
     const id = randomUUID();
     const photo = await this.photos.findOne({ where: { conversationId }, attributes: ['id'], transaction });
     const photoUrl = photo ? photoPath(id) : null;
@@ -78,6 +83,31 @@ export class TicketsService {
     }));
   }
 
+  /** The first open complaint about the same spot in the last 30 days, if any. */
+  private async firstAtSameSpot(fields: FiledFields, transaction?: Transaction): Promise<string | null> {
+    if (!fields.category || fields.category === 'other') return null;
+    const open = await this.tickets.findAll({
+      where: {
+        status: ['open', 'in_progress'],
+        createdAt: { [Op.gt]: new Date(Date.now() - 30 * 24 * 60 * 60_000) },
+        [Op.and]: [literal(`"fields"->>'category' = ${this.tickets.sequelize!.escape(fields.category)}`)],
+      },
+      order: [['createdAt', 'ASC']],
+      limit: 300,
+      transaction,
+    });
+    const match = open.find((t) => sameSpot(fields, t.fields));
+    return match ? (match.fields.groupOf ?? match.reference) : null;
+  }
+
+  /** How many complaints share this spot: the first one and all that joined it. */
+  async groupSize(first: string, transaction?: Transaction) {
+    return this.tickets.count({
+      transaction,
+      where: { [Op.or]: [{ reference: first }, literal(`"fields"->>'groupOf' = ${this.tickets.sequelize!.escape(first)}`)] },
+    });
+  }
+
   /** For "what happened to my complaint?": by reference, or every one filed from a phone number, newest first. */
   async findForStatus(query: { reference: string } | { phone: string }) {
     const where = 'reference' in query ? { reference: query.reference } : { phone: query.phone };
@@ -100,10 +130,61 @@ export class TicketsService {
     return photo;
   }
 
-  /** A location shared after filing is added to the complaint too. */
-  async setGeo(ticketId: string, geo: Geo) {
+  /** Details added after filing (location, photo check, PIN or city from the map) are copied to the complaint. */
+  async addDetails(ticketId: string, details: Partial<FiledFields>) {
     const ticket = await this.get(ticketId);
-    await ticket.update({ fields: { ...ticket.fields, geo } as FiledFields });
+    await ticket.update({ fields: { ...ticket.fields, ...details } as FiledFields });
+  }
+
+  async setGeo(ticketId: string, geo: Geo) {
+    await this.addDetails(ticketId, { geo });
+  }
+
+  async setPhotoCheck(ticketId: string, check: PhotoCheck) {
+    const ticket = await this.get(ticketId);
+    await this.addDetails(ticketId, { photo_check: check, ...(check.danger && { urgency: 'high' as const }) });
+    return ticket;
+  }
+
+  /** A photo of the fix, from the dashboard. One per complaint: a new one replaces the last. */
+  async saveProof(ticketId: string, mime: string, data: Buffer) {
+    const ticket = await this.get(ticketId);
+    await this.proofs.sequelize!.transaction(async (transaction) => {
+      await this.proofs.destroy({ where: { ticketId: ticket.id }, transaction });
+      await this.proofs.create({ ticketId: ticket.id, mime, data }, { transaction });
+      await ticket.update({ fields: { ...ticket.fields, proofAt: new Date().toISOString() } }, { transaction });
+      await this.events.create({ ticketId: ticket.id, kind: 'proof', status: ticket.status, detail: 'Photo of the fix added' }, { transaction });
+    });
+  }
+
+  async proofOf(idOrReference: string) {
+    const ticket = await this.get(idOrReference);
+    const proof = await this.proofs.findOne({ where: { ticketId: ticket.id } });
+    if (!proof) throw new NotFoundException('No photo of the fix');
+    return proof;
+  }
+
+  /** The citizen, asked by voice, says a "fixed" complaint isn't fixed: it opens again and the dashboard says why. */
+  async reopenByCitizen(reference: string) {
+    const ticket = await this.get(reference);
+    if (ticket.status !== 'resolved') return ticket;
+    await this.tickets.sequelize!.transaction(async (transaction) => {
+      await ticket.update(
+        { status: 'open', fields: { ...ticket.fields, reopened: (ticket.fields.reopened ?? 0) + 1 } },
+        { transaction },
+      );
+      await this.events.create(
+        { ticketId: ticket.id, kind: 'citizen', status: 'open', detail: 'Reopened: the citizen says it is not fixed' },
+        { transaction },
+      );
+    });
+    return ticket;
+  }
+
+  async confirmedByCitizen(reference: string) {
+    const ticket = await this.get(reference);
+    await this.events.create({ ticketId: ticket.id, kind: 'citizen', status: ticket.status, detail: 'The citizen confirmed it is fixed' });
+    return ticket;
   }
 
   async get(idOrReference: string) {
@@ -121,11 +202,26 @@ export class TicketsService {
     // A double click must not send (and pay for) the same SMS twice.
     if (ticket.status === status) return { ticket, notification: null };
 
+    // Other reports of the same spot follow, so every caller hears the same status.
+    const first = ticket.fields.groupOf ?? ticket.reference;
+    const sameSpot = await this.tickets.findAll({
+      where: {
+        id: { [Op.ne]: ticket.id },
+        status: { [Op.ne]: status },
+        [Op.or]: [{ reference: first }, literal(`"fields"->>'groupOf' = ${this.tickets.sequelize!.escape(first)}`)],
+      },
+    });
     await this.tickets.sequelize!.transaction(async (transaction) => {
       await ticket.update({ status }, { transaction });
       await this.events.create({ ticketId: ticket.id, kind: 'status', status }, { transaction });
+      for (const other of sameSpot) {
+        await other.update({ status }, { transaction });
+        await this.events.create({ ticketId: other.id, kind: 'status', status, detail: `Same spot as ${ticket.reference}` }, { transaction });
+      }
     });
-    return { ticket, notification: notify ? await this.tellCitizen(ticket) : null };
+    const notification = notify ? await this.tellCitizen(ticket) : null;
+    if (notify) for (const other of sameSpot) await this.tellCitizen(other);
+    return { ticket, notification, alsoUpdated: sameSpot.length };
   }
 
   /** For when the road turned out to be someone else's, or nobody could tell at filing. */

@@ -1,5 +1,6 @@
 import { Camera, Landmark, LocateFixed, MapPin, Pencil, Phone, TriangleAlert, type LucideIcon } from "lucide-react";
-import type { Answer } from "@/lib/api";
+import type { Answer, PhotoCheck } from "@/lib/api";
+import type { Located } from "./AddEvidence";
 import { categoryOf } from "@/lib/categories";
 import type { Say } from "@/lib/language";
 
@@ -12,12 +13,14 @@ interface ReceiptProps {
   onFix?: (what: Fixable) => void;
   /** A photo the caller added, as a local URL. */
   photo?: string | null;
-  /** The caller shared their phone's location. */
-  located?: boolean;
+  /** What the AI saw in the photo. */
+  check?: PhotoCheck | null;
+  /** Where the caller placed the problem: GPS or a map pin, with the map's address. */
+  located?: Located | null;
 }
 
 /** The complaint as a paper receipt: it fills in as the person talks, and is stamped when filed. */
-export function Receipt({ answer, say, onFix, photo, located }: ReceiptProps) {
+export function Receipt({ answer, say, onFix, photo, check, located }: ReceiptProps) {
   const { fields: f, ticket, department } = answer;
   const category = categoryOf(f.category);
   const place = [f.city, f.pincode].filter(Boolean).join(" ");
@@ -43,9 +46,13 @@ export function Receipt({ answer, say, onFix, photo, located }: ReceiptProps) {
             </>
           )}
           {located && (f.location || place) && (
-            <span className="mt-0.5 flex items-center gap-1 text-sm text-muted">
-              <LocateFixed aria-hidden size={14} strokeWidth={1.75} />
-              {say("फ़ोन की जगह भी जुड़ गई", "Phone's location added too")}
+            <span className="mt-0.5 flex items-start gap-1 text-sm text-muted">
+              <LocateFixed aria-hidden size={14} strokeWidth={1.75} className="mt-0.5 shrink-0" />
+              <span>
+                {located.source === "map" ? say("नक्शे पर पिन लगा", "Pinned on the map") : say("फ़ोन की जगह जुड़ गई", "Phone's location added")}
+                {located.address && [located.address.road, located.address.area, located.address.postcode].some(Boolean) &&
+                  `: ${[located.address.road, located.address.area, located.address.postcode].filter(Boolean).join(", ")}`}
+              </span>
             </span>
           )}
         </Row>
@@ -63,6 +70,16 @@ export function Receipt({ answer, say, onFix, photo, located }: ReceiptProps) {
             {/* eslint-disable-next-line @next/next/no-img-element -- a local photo, not a page asset */}
             <img src={photo} alt={say("आपकी खींची फ़ोटो", "Your photo")} className="h-24 w-auto max-w-full rounded-md object-cover short:h-14" />
           </div>
+        )}
+        {check?.matches === "no" && (check.note_hi || check.note_en) && (
+          <p role="alert" className="mt-2 rounded-md bg-turn/30 px-3 py-2 text-base leading-snug">
+            {say(check.note_hi || check.note_en, check.note_en || check.note_hi)}
+          </p>
+        )}
+        {check?.danger && check.hazards.length > 0 && (
+          <p className="mt-2 text-sm text-danger">
+            {say("फ़ोटो में ख़तरा दिखा", "Danger seen in the photo")}: <span lang="en">{check.hazards.join(", ")}</span>
+          </p>
         )}
         {f.urgency === "high" && (
           <p className="flex items-center gap-3 pt-2 font-medium text-danger">

@@ -12,7 +12,7 @@ import type { TicketStatus } from '../tickets/ticket.model.js';
 
 type Lang = 'hi' | 'en';
 
-const ASKING = /क्या हुआ|क्या हाल|स्थिति|स्टेटस|status|kya hua|kya hal|update|अपडेट|कहाँ तक|track|ट्रैक|पता कर/i;
+const ASKING = /क्या हुआ|क्या हाल|स्थिति|स्टेटस|status|kya hua|kya hal|update|अपडेट|कहाँ तक|track|ट्रैक|पता कर|what happened|what's happening|happened to/i;
 const COMPLAINT = /शिकायत|कंप्लेंट|complaint|shikayat|shikayat|reference|रेफ़रेंस|रेफरेंस/i;
 
 export const STATUS_ASK: Record<Lang, string> = {
@@ -30,7 +30,7 @@ const GIVE_UP: Record<Lang, string> = {
 const NOW: Record<TicketStatus, Record<Lang, string>> = {
   open: { hi: 'अभी इस पर काम शुरू नहीं हुआ है।', en: "It hasn't been picked up yet." },
   in_progress: { hi: 'अभी इस पर काम चल रहा है।', en: 'It is being worked on.' },
-  resolved: { hi: 'ये हल हो गई है।', en: 'It has been resolved.' },
+  resolved: { hi: 'ये ठीक कर दी गई है।', en: 'It has been marked fixed.' },
   rejected: { hi: 'ये बंद कर दी गई है।', en: 'It has been closed.' },
 };
 
@@ -72,6 +72,33 @@ export interface FoundTicket {
   createdAt: Date;
 }
 
+/** Asked after "fixed", so the citizen, not only the office, decides whether it is. */
+const VERIFY: Record<Lang, string> = {
+  hi: 'क्या ये सच में ठीक हो गया? अगर नहीं, तो कहिए "नहीं हुआ", मैं इसे फिर से खोल दूँगी।',
+  en: 'Is it really fixed? If not, say "not fixed" and I will reopen it.',
+};
+const PROOF: Record<Lang, string> = { hi: ' अधिकारियों ने ठीक होने की फ़ोटो भी लगाई है।', en: ' The officials added a photo of the fix.' };
+export const REOPENED: Record<Lang, string> = {
+  hi: 'माफ़ कीजिए। मैंने ये शिकायत फिर से खोल दी है, और अधिकारियों को दिखेगा कि आपने बताया ये ठीक नहीं हुआ।',
+  en: "Sorry about that. I've reopened the complaint, and officials will see that you said it isn't fixed.",
+};
+export const CONFIRMED: Record<Lang, string> = {
+  hi: 'बताने के लिए धन्यवाद। मैंने अधिकारियों के लिए दर्ज कर दिया है कि ये ठीक हो गया।',
+  en: "Thank you for confirming. I've noted for the officials that it's fixed.",
+};
+const NOT_FIXED = /नहीं|नही|ना\b|not|no\b|अभी भी|still|वैसा ही|वैसे ही|खराब|ख़राब/i;
+const FIXED = /हाँ|हां|हा\b|yes|ठीक हो|हो गया|fixed|done/i;
+
+/** After "is it really fixed?": which complaint, and what the citizen said. Null if they said something else. */
+export function verdictOn(lastReply: string | undefined, text: string): { reference: string; fixed: boolean } | null {
+  if (!lastReply || !Object.values(VERIFY).some((q) => lastReply.endsWith(q))) return null;
+  const reference = referenceIn(lastReply);
+  if (!reference) return null;
+  if (NOT_FIXED.test(text)) return { reference, fixed: false };
+  if (FIXED.test(text)) return { reference, fixed: true };
+  return null;
+}
+
 export interface StatusAnswer {
   reference: string;
   status: TicketStatus;
@@ -79,6 +106,8 @@ export interface StatusAnswer {
   filedAt: string;
   /** Complaints filed from the same phone number, when looked up by phone. */
   count: number;
+  /** An official added a photo of the fix, viewable at /assistant/proof/:reference. */
+  proof: boolean;
 }
 
 export function statusReply(found: FoundTicket[], byPhone: boolean, lang: Lang): { reply: string; lookup: StatusAnswer } {
@@ -87,12 +116,15 @@ export function statusReply(found: FoundTicket[], byPhone: boolean, lang: Lang):
   const date = t.createdAt.toLocaleDateString(lang === 'en' ? 'en-IN' : 'hi-IN', { day: 'numeric', month: 'long', timeZone: 'Asia/Kolkata' });
   const ref = spokenCode(t.reference);
   const many = byPhone && found.length > 1;
+  const resolved = t.status === 'resolved';
+  const proof = resolved && Boolean(t.fields.proofAt);
+  const after = resolved ? `${proof ? PROOF[lang] : ''} ${VERIFY[lang]}` : null;
   const handled = department.key === 'undecided' ? '' : lang === 'en' ? ` This is usually handled by ${department.en.replace(/ \(.*\)/, '')}.` : ` इसे आमतौर पर ${department.hi} देखता है।`;
   const reply =
     lang === 'en'
-      ? `${many ? `There are ${found.length} complaints from this number. Here is the newest. ` : ''}Complaint ${ref}, filed on ${date}. ${NOW[t.status].en}${handled} Would you like to file a new complaint?`
-      : `${many ? `इस नंबर से ${found.length} शिकायतें हैं, सबसे नई के बारे में बताती हूँ। ` : ''}शिकायत ${ref}, ${date} को दर्ज हुई थी। ${NOW[t.status].hi}${handled} क्या कोई नई शिकायत दर्ज करनी है?`;
-  return { reply, lookup: { reference: t.reference, status: t.status, department, filedAt: t.createdAt.toISOString(), count: byPhone ? found.length : 1 } };
+      ? `${many ? `There are ${found.length} complaints from this number. Here is the newest. ` : ''}Complaint ${ref}, filed on ${date}. ${NOW[t.status].en}${after ?? `${handled} Would you like to file a new complaint?`}`
+      : `${many ? `इस नंबर से ${found.length} शिकायतें हैं, सबसे नई के बारे में बताती हूँ। ` : ''}शिकायत ${ref}, ${date} को दर्ज हुई थी। ${NOW[t.status].hi}${after ?? `${handled} क्या कोई नई शिकायत दर्ज करनी है?`}`;
+  return { reply, lookup: { reference: t.reference, status: t.status, department, filedAt: t.createdAt.toISOString(), count: byPhone ? found.length : 1, proof } };
 }
 
 export const notFoundReply = (misses: number, lang: Lang) => (misses >= 1 ? GIVE_UP : NOT_FOUND)[lang];
