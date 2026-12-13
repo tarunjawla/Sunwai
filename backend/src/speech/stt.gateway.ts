@@ -5,6 +5,7 @@ import WebSocket from 'ws';
 import { PER_IP, RateLimiter } from '../common/rate-limit.js';
 import { SarvamService } from './sarvam.service.js';
 import { DOMAIN } from '../assistant/domain.js';
+import { TAP_SILENCE_MS, TurnEnding } from './turn-ending.js';
 import { withoutLeak } from './hint-leak.js';
 
 const SARVAM_REALTIME_URL = 'wss://api.sarvam.ai/speech-to-text-realtime/ws';
@@ -14,13 +15,15 @@ const SARVAM_REALTIME_URL = 'wss://api.sarvam.ai/speech-to-text-realtime/ws';
  *
  * The browser never sees the Sarvam key. Protocol with the browser:
  *   - binary frames: raw 16 kHz mono PCM16 audio
- *   - text frames:   {"type":"start"} when the talk button is pressed,
- *                    {"type":"stop"} when it is released
+ *   - text frames:   {"type":"start"} when a turn starts,
+ *                    {"type":"stop"} when the browser wants the turn's text
  *   - we send back:  {"type":"partial"|"final","text":...,"language":...}
  *                    {"type":"error","message":...}
  *
- * Push-to-talk (manual endpointing) is used instead of server VAD: it is
- * predictable in a noisy demo hall and for users who pause mid-sentence.
+ * Sarvam's speech detector (endpointing=vad) ends turns, so music or an
+ * announcement that starts as the caller stops doesn't keep the mic open. We
+ * send {"type":"speech_start"|"speech_end"} on to the browser, which decides
+ * (held turns end only when let go). See turn-ending.ts.
  */
 @WebSocketGateway({ path: '/ws/stt' })
 export class SttGateway implements OnGatewayConnection {
@@ -54,7 +57,9 @@ export class SttGateway implements OnGatewayConnection {
       model,
       stream_type: 'fast',
       mode: params.get('mode') ?? 'codemix',
-      endpointing: 'manual',
+      // Sarvam's speech detector ends turns; see turn-ending.ts.
+      endpointing: 'vad',
+      silence_duration_ms: String(TAP_SILENCE_MS),
       encoding: 'linear16',
       sample_rate: '16000',
     });
@@ -72,6 +77,7 @@ export class SttGateway implements OnGatewayConnection {
       if (upstream.readyState === WebSocket.OPEN) upstream.send(data);
       else if (upstream.readyState === WebSocket.CONNECTING) pending.push(data);
     };
+    const ending = new TurnEnding((msg) => sendClient(msg));
     const sendClient = (msg: object) => {
       if (client.readyState === WebSocket.OPEN)
         client.send(JSON.stringify(msg));
@@ -100,6 +106,7 @@ export class SttGateway implements OnGatewayConnection {
       } catch {
         return;
       }
+      if (ending.fromSarvam(msg.event)) return;
       if (
         msg.event === 'transcript.partial' ||
         msg.event === 'transcript.final'
@@ -141,8 +148,8 @@ export class SttGateway implements OnGatewayConnection {
       }
       try {
         const ctrl = JSON.parse(data.toString()) as { type?: string };
-        if (ctrl.type === 'start') sendUpstream({ event: 'speech_start' });
-        if (ctrl.type === 'stop') sendUpstream({ event: 'speech_end' });
+        if (ctrl.type === 'start') ending.start();
+        if (ctrl.type === 'stop') ending.stop();
       } catch {
         // Ignore malformed control frames.
       }

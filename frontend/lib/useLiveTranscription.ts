@@ -56,6 +56,9 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
   const verdictRef = useRef<ReturnType<typeof judgeTurn>>("ok");
   const sendingRef = useRef(false);
   const holding = useRef(false);
+  // The server's speech detector: someone is speaking now, or their final text is still on its way.
+  const speaking = useRef(false);
+  const awaitingText = useRef(false);
   const recording = useRef<ArrayBuffer[]>([]);
   // The socket carrying this turn, or null while (or if) there is none.
   const live = useRef<WebSocket | null>(null);
@@ -142,7 +145,15 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
       if (msg.type === "partial") {
         showPartial(msg.text ?? "");
       }
+      // The server's speech detector, which music and clatter don't fool (stt.gateway.ts).
+      if (msg.type === "speech_start") speaking.current = awaitingText.current = true;
+      if (msg.type === "speech_end") speaking.current = false;
+      if (msg.type === "speech_end" && live.current === ws && sendingRef.current && !holding.current && !vad.current.fired) {
+        vad.current.fired = true;
+        onSilence.current?.();
+      }
       if (msg.type === "final") {
+        awaitingText.current = false;
         finalText.current = [finalText.current, msg.text ?? ""].filter(Boolean).join(" ");
         showPartial(finalText.current);
         finalResolver.current?.(finalText.current);
@@ -240,6 +251,7 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
     setPartial("");
     setUnsent(false);
     finalText.current = "";
+    speaking.current = awaitingText.current = false;
     recording.current = [];
     live.current = null;
     turnNumber.current++;
@@ -285,6 +297,18 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
     sendingRef.current = false;
     releaseMic();
     const ws = live.current;
+    // The detector already ended the turn and its text is here: no need to wait.
+    if (ws && !awaitingText.current && finalText.current) {
+      live.current = null;
+      setState("idle");
+      return checkHeard(finalText.current);
+    }
+    // Still mid-sentence (a tap to send, or letting go while talking): Sarvam can't
+    // finish early, so the turn's recording is sent instead of waiting for it.
+    if (ws && speaking.current && vad.current.voiceMs >= MIN_VOICE_MS) {
+      live.current = null;
+      return sendRecording();
+    }
     if (ws?.readyState === WebSocket.OPEN) {
       setState("finishing");
       const text = await new Promise<string | null>((resolve) => {
