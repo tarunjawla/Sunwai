@@ -9,7 +9,7 @@ const mukta = Mukta({
   weight: ["400", "500", "600"],
 });
 
-const description = "बोलकर शिकायत दर्ज करें। File a civic complaint by speaking, in Hindi or English.";
+const description = "बोलकर शिकायत दर्ज करें। File a civic complaint by speaking, in your own language.";
 
 export const metadata: Metadata = {
   // Vercel sets this; chat apps need the preview picture as a full address.

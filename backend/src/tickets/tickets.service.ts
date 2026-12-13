@@ -10,13 +10,7 @@ import { sameSpot } from './same-spot.js';
 import { NotifyService, type NotifyResult } from '../notify/notify.service.js';
 import { chooseDepartment, departmentOf, type DepartmentKey, type FiledFields, type Geo, type PhotoCheck } from '../assistant/departments.js';
 import { DOMAIN } from '../assistant/domain.js';
-
-const STATUS_TEXT: Record<TicketStatus, { hi: string; en: string }> = {
-  open: { hi: 'दर्ज हो गई है', en: 'has been registered' },
-  in_progress: { hi: 'पर काम शुरू हो गया है', en: 'is being worked on' },
-  resolved: { hi: 'हल हो गई है', en: 'has been resolved' },
-  rejected: { hi: 'बंद कर दी गई है', en: 'has been closed' },
-};
+import { WORDING, langOf } from '../assistant/wording/index.js';
 
 const REFERENCE_TRIES = 5;
 
@@ -261,10 +255,8 @@ export class TicketsService {
   }
 
   private statusMessage(ticket: Ticket): string {
-    const text = STATUS_TEXT[ticket.status];
-    return ticket.language?.startsWith('en')
-      ? `${DOMAIN.smsBrand}: Your complaint ${ticket.reference} ${text.en}.`
-      : `${DOMAIN.smsBrand}: आपकी शिकायत ${ticket.reference} ${text.hi}।`;
+    // In the language the complaint was made in.
+    return `${DOMAIN.smsBrand}: ${WORDING[langOf(ticket.language)].sms[ticket.status](ticket.reference)}`;
   }
 }
 

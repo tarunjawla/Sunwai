@@ -10,6 +10,7 @@ import { categoryOf } from "@/lib/categories";
 import { shrinkPhoto } from "@/lib/shrinkPhoto";
 import { DEPARTMENTS, DEPARTMENT_KEYS, type DepartmentKey } from "@/lib/departments";
 import { deadlineLine, deadlineOf } from "@/lib/deadlines";
+import { scriptOf, spokenName } from "@/lib/language";
 
 // The map library only downloads when the map is opened.
 const ComplaintMap = dynamic(() => import("@/components/ComplaintMap").then((m) => m.ComplaintMap), { ssr: false });
@@ -381,9 +382,11 @@ function Complaint({ ticket: t, now, open, saving, notify, onToggle, onNotify, o
         <category.icon aria-label={category.en} size={20} strokeWidth={1.75} className="mt-0.5" />
         <span>
           <span className={`block leading-snug font-medium ${open ? "" : "line-clamp-2"}`}>{t.fields.description}</span>
-          {t.fields.summary_en && /[\u0900-\u097f]/.test(t.fields.description ?? "") && (
+          {t.fields.summary_en && scriptOf(t.fields.description ?? "") && (
             <span lang="en" className={`block text-sm leading-snug ${open ? "" : "line-clamp-1"}`}>
               {t.fields.summary_en}
+              {/* Tells an official which language to call back in, when it is neither Hindi nor English. */}
+              {spokenName(t.language) && <span className="text-muted"> · spoken in {spokenName(t.language)}</span>}
             </span>
           )}
           <span className="flex items-center gap-1.5 text-sm text-muted">

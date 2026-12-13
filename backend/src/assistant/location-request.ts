@@ -1,3 +1,5 @@
+import { WORDING, type Lang } from './wording/index.js';
+
 /**
  * "Use my location" and "open the map" are things only the app can do, so code
  * spots them, not the AI (which can't reach the phone's GPS and, left alone,
@@ -5,8 +7,6 @@
  * the temple" is the caller describing the place.
  */
 export type LocationRequest = 'gps' | 'map';
-
-type Lang = 'hi' | 'en';
 
 const LOCATION = /location|लोकेशन|लोकेशन|coordinates?|कोऑर्डिनेट्स?|कॉर्डिनेट्स?|को-ऑर्डिनेट|\bgps\b|जीपीएस/i;
 const USE = /\b(?:use|take|share|get|pick|fetch|detect|grab|send|add)\b|यूज़|यूज|ले लो|ले लीजिए|ले लें|लीजिए|लेलो|लो\b|लें\b|ले\b|उठा|डाल|जोड़|भेज|निकाल|ढूँढ|ढूंढ/i;
@@ -21,9 +21,5 @@ export function locationRequest(text: string): LocationRequest | null {
   return null;
 }
 
-const REPLY: Record<LocationRequest, Record<Lang, string>> = {
-  gps: { hi: 'ठीक है, फ़ोन से आपकी जगह ले रही हूँ।', en: "Okay, I'm getting your location from the phone." },
-  map: { hi: 'ठीक है, नक्शा खोल रही हूँ। पिन को सही जगह पर रखिए।', en: 'Okay, opening the map. Put the pin on the exact spot.' },
-};
-
-export const locationReply = (request: LocationRequest, lang: Lang) => REPLY[request][lang];
+export const locationReply = (request: LocationRequest, lang: Lang) =>
+  request === 'gps' ? WORDING[lang].gettingLocation : WORDING[lang].openingMap;

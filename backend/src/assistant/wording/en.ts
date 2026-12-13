@@ -1,0 +1,53 @@
+import type { Wording } from './index.js';
+
+export const en: Wording = {
+  locale: 'en-IN',
+  digits: ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'],
+  yes: [
+    'yes', 'yeah', 'yep', 'yes correct', 'correct', 'yes that is correct', 'that is correct',
+    'yes it is correct', 'yes thats correct', 'thats correct', 'thats right', 'yes thats right', 'right', 'yes right', 'ok', 'okay', 'yes please', 'please register', 'yes register it', 'go ahead', 'yes go ahead',
+  ],
+  no: ['no', 'not'],
+  ask: {
+    category: 'What is the problem about, for example roads, water or electricity?',
+    description: 'What exactly is the problem?',
+    location: 'Where exactly is the problem?',
+    city: 'Which city is this in?',
+    phone: 'What is your ten digit mobile number? Only officials will see it.',
+  },
+  badPhone: "That mobile number doesn't look right. Could you say all ten digits again?",
+  askRoad: 'Is it a highway, a main road, or a street in a neighbourhood?',
+  heardTwoWays: 'I heard your number two different ways, so I want to be sure. Please say all ten digits again, slowly.',
+  sayAgain: "Sorry, I didn't catch that. Could you please say it again?",
+  readBack: (problem, place) => `Let me read it back. ${problem}. Location: ${place}. Your number is {phone}. Is that correct?`,
+  filed: 'Thank you, your complaint has been registered.',
+  gettingLocation: "Okay, I'm getting your location from the phone.",
+  openingMap: 'Okay, opening the map. Put the pin on the exact spot.',
+  statusAsk: 'Please tell me your complaint number, like S U N and six digits, or the mobile number you filed it with.',
+  notFound: "I couldn't find a complaint with that number. Could you say it again?",
+  giveUp: "Sorry, I couldn't find it. Would you like to file a new complaint?",
+  now: {
+    open: "It hasn't been picked up yet.",
+    in_progress: 'It is being worked on.',
+    resolved: 'It has been marked fixed.',
+    rejected: 'It has been closed.',
+  },
+  verify: 'Is it really fixed? If not, say "not fixed" and I will reopen it.',
+  proof: ' The officials added a photo of the fix.',
+  reopened: "Sorry about that. I've reopened the complaint, and officials will see that you said it isn't fixed.",
+  confirmed: "Thank you for confirming. I've noted for the officials that it's fixed.",
+  manyFromNumber: (count) => `There are ${count} complaints from this number. Here is the newest. `,
+  complaintFiledOn: (reference, date) => `Complaint ${reference}, filed on ${date}.`,
+  handledBy: (department) => `This is usually handled by ${department}.`,
+  newComplaint: 'Would you like to file a new complaint?',
+  reference: (spaced) => `Your reference number is ${spaced}.`,
+  others: (count) =>
+    `${count === 1 ? 'One other person has' : `${count} other people have`} already reported this spot. Your complaint is grouped with theirs, so officials can see how many people it affects.`,
+  departments: { water: 'Water department', electricity: 'Electricity company', municipal: 'Nagar Nigam', undecided: 'Not decided' },
+  sms: {
+    open: (reference) => `Your complaint ${reference} has been registered.`,
+    in_progress: (reference) => `Your complaint ${reference} is being worked on.`,
+    resolved: (reference) => `Your complaint ${reference} has been resolved.`,
+    rejected: (reference) => `Your complaint ${reference} has been closed.`,
+  },
+};

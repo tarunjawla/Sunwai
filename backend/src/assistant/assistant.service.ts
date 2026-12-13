@@ -10,7 +10,8 @@ import { QueuePerKey } from '../common/queue-per-key.js';
 import { retryOnce } from '../common/retry.js';
 import { SarvamService, splitSentences } from '../speech/sarvam.service.js';
 import { TicketsService } from '../tickets/tickets.service.js';
-import { departmentOf, type Department, type FiledFields, type Geo } from './departments.js';
+import { departmentName, departmentOf, type Department, type FiledFields, type Geo } from './departments.js';
+import { WORDING, codeOf } from './wording/index.js';
 import {
   CONFIRMED,
   REOPENED,
@@ -147,7 +148,7 @@ export class AssistantService {
     const wants = convo.stage === 'cancelled' ? null : locationRequest(text);
     if (wants) {
       const lang = convo.language ? langOf(convo.language) : languageOfText(text);
-      return this.answerInCode(convo, text, locationReply(wants, lang), lang === 'en' ? 'en-IN' : 'hi-IN', turnId, wants);
+      return this.answerInCode(convo, text, locationReply(wants, lang), codeOf(lang), turnId, wants);
     }
 
     const status = await this.answerStatus(convo, text, turnId);
@@ -195,7 +196,7 @@ export class AssistantService {
       if (ticket) {
         if (ticket.others) reply += ` ${spokenOthers(ticket.others, result.reply_language)}`;
         if (department && department.key !== 'undecided') reply += ` ${spokenDepartment(department, result.reply_language)}`;
-        reply += ` ${spokenReference(ticket.reference, result.reply_language)}`;
+        reply += ` ${spokenReference(ticket.reference, langOf(result.reply_language))}`;
       }
 
       const answer: Answer = {
@@ -241,7 +242,7 @@ export class AssistantService {
       if (found.length) ({ reply, lookup } = statusReply(found as FoundTicket[], 'phone' in query, lang));
       else reply = notFoundReply(waiting.misses, lang);
     }
-    const language = lang === 'en' ? 'en-IN' : 'hi-IN';
+    const language = codeOf(lang);
     return this.conversations.sequelize!.transaction(async (transaction) => {
       await convo.update(
         { turns: [...convo.turns, { role: 'user', text }, { role: 'assistant', text: reply }], language },
@@ -321,7 +322,7 @@ export class AssistantService {
       const before = await this.conversations.findByPk(recording.id);
       if (before?.ticketId) return this.offlineAnswer(await this.tickets.get(before.ticketId), 0);
 
-      const read = await retryOnce(() => this.sarvam.transcribe(recording.audio, 'offline.wav', 'codemix', DOMAIN.keyterms));
+      const read = await retryOnce(() => this.sarvam.hear(recording.audio, 'offline.wav', 'codemix', DOMAIN.keyterms));
       const heard = withoutLeak(read.transcript, DOMAIN.keyterms).trim();
       if (!heard) throw new UnprocessableEntityException('Nothing could be heard in the recording');
 
@@ -430,7 +431,7 @@ export class AssistantService {
   /** The turn the AI would give for a plain yes, without asking it. */
   private yes(convo: Conversation): TurnResult {
     const lang = langOf(convo.language);
-    return { fields: convo.fields as DomainFields, stage: 'confirmed', reply: FILED[lang], reply_language: lang === 'en' ? 'en-IN' : 'hi-IN' };
+    return { fields: convo.fields as DomainFields, stage: 'confirmed', reply: FILED[lang], reply_language: codeOf(lang) };
   }
 
   /** Asks the AI what was meant. If it fails twice, asks the user to repeat and changes nothing else. */
@@ -447,7 +448,7 @@ export class AssistantService {
         fields: convo.fields as DomainFields,
         stage: convo.stage,
         reply: SAY_AGAIN[lang],
-        reply_language: lang === 'en' ? 'en-IN' : 'hi-IN',
+        reply_language: codeOf(lang),
       };
     }
   }
@@ -467,11 +468,7 @@ function spokenFields(fields: Partial<FiledFields>): Partial<DomainFields> {
 }
 
 /** Said after filing when the complaint joined others about the same spot. Nothing is promised beyond what the dashboard shows. */
-function spokenOthers(others: number, language: string): string {
-  return language.startsWith('en')
-    ? `${others === 1 ? 'One other person has' : `${others} other people have`} already reported this spot. Your complaint is grouped with theirs, so officials can see how many people it affects.`
-    : `इसी जगह के लिए पहले से ${others === 1 ? 'एक व्यक्ति शिकायत कर चुका है' : `${others} लोग शिकायत कर चुके हैं`}। आपकी शिकायत उनके साथ जोड़ दी गई है, ताकि अधिकारियों को दिखे कि कितने लोग परेशान हैं।`;
-}
+const spokenOthers = (others: number, language: string) => WORDING[langOf(language)].others(others);
 
 function settledDepartment(stage: Conversation['stage'], fields: Partial<DomainFields>): Department | null {
   return stage === 'confirming' || stage === 'confirmed' ? departmentOf(fields) : null;
@@ -479,23 +476,17 @@ function settledDepartment(stage: Conversation['stage'], fields: Partial<DomainF
 
 /** "Usually": who owns a road can differ, and nothing has been sent to them. */
 function spokenDepartment(department: Department, language: string): string {
-  return language.startsWith('en')
-    ? `This is usually handled by ${department.en.replace(/ \(.*\)/, '')}.`
-    : `इसकी ज़िम्मेदारी आमतौर पर ${department.hi} की होती है।`;
+  const lang = langOf(language);
+  return WORDING[lang].handledBy(departmentName(department, lang));
 }
 
 function sameComplaint(a: DomainFields, b: DomainFields): boolean {
   return (['category', 'description', 'location', 'city', 'phone'] as const).every((k) => a[k] === b[k]);
 }
 
-const DIGIT_WORDS: Record<'hi' | 'en', string[]> = {
-  hi: ['शून्य', 'एक', 'दो', 'तीन', 'चार', 'पाँच', 'छह', 'सात', 'आठ', 'नौ'],
-  en: ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'],
-};
-
 /** "9811122233" -> "नौ आठ एक एक एक, दो दो दो तीन तीन" (two groups of five, as Indians say mobiles). */
 export function spokenDigits(digits: string, language: string): string {
-  const words = DIGIT_WORDS[language.startsWith('en') ? 'en' : 'hi'];
+  const words = WORDING[langOf(language)].digits;
   const spoken = digits.replace(/\D/g, '').split('').map((d) => words[Number(d)]);
   if (spoken.length !== 10) return spoken.join(' ');
   return `${spoken.slice(0, 5).join(' ')}, ${spoken.slice(5).join(' ')}`;

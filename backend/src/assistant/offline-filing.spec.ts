@@ -128,7 +128,7 @@ function setup() {
     checkPhoto: vi.fn().mockResolvedValue(null),
   };
   const sarvam = {
-    transcribe: vi
+    hear: vi
       .fn()
       .mockResolvedValue({
         transcript: 'शिव मंदिर के पास बड़ा गड्ढा है',
@@ -209,12 +209,12 @@ describe('AssistantService.fileOffline', () => {
     ]);
     expect(second.ticket.reference).toBe(first.ticket.reference);
     expect(t.tickets.create).toHaveBeenCalledOnce();
-    expect(t.sarvam.transcribe).toHaveBeenCalledOnce();
+    expect(t.sarvam.hear).toHaveBeenCalledOnce();
   });
 
   it('files nothing when the recording is silent', async () => {
     const t = setup();
-    t.sarvam.transcribe.mockResolvedValue({
+    t.sarvam.hear.mockResolvedValue({
       transcript: '  ',
       languageCode: null,
     });

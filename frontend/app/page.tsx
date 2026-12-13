@@ -10,7 +10,7 @@ import { Receipt, type Fixable } from "@/components/Receipt";
 import { api, type Lookup, type PhotoCheck } from "@/lib/api";
 import { ShareReceipt } from "@/components/ShareReceipt";
 import { VoiceBars } from "@/components/VoiceBars";
-import { sayIn, type Say } from "@/lib/language";
+import { htmlLang, sayIn, screenLang, type Say } from "@/lib/language";
 import { useHoldToTalk } from "@/lib/useHoldToTalk";
 import { useConversation, type Phase } from "@/lib/useConversation";
 import type { Kept } from "@/lib/offlineQueue";
@@ -36,7 +36,7 @@ export default function TalkPage() {
   const [typing, setTyping] = useState(false);
 
   // Hindi first; English once the person speaks English.
-  const say = sayIn(last?.replyLanguage.startsWith("en") ? "en" : "hi");
+  const say = sayIn(screenLang(last?.replyLanguage));
   const myTurn = phase === "listening";
   const filed = last?.stage === "confirmed" && last.ticket;
   const confirming = last?.stage === "confirming" && (phase === "idle" || phase === "listening" || phase === "speaking");
@@ -159,7 +159,7 @@ export default function TalkPage() {
           <div aria-live="polite" className="my-auto flex flex-col gap-4 md:my-0">
             {/* The question stays on screen while it is being answered. */}
             {reply && phase !== "thinking" && (
-              <p className={`${myTurn && heard ? "text-xl leading-snug short:text-lg" : "text-3xl leading-snug font-medium md:text-4xl md:leading-snug short:text-2xl"}`}>{reply}</p>
+              <p lang={htmlLang(last?.replyLanguage)} className={`${myTurn && heard ? "text-xl leading-snug short:text-lg" : "text-3xl leading-snug font-medium md:text-4xl md:leading-snug short:text-2xl"}`}>{reply}</p>
             )}
             {heard && (phase === "listening" || phase === "thinking" || !reply || talk.canRetry) && (
               <p className={`text-3xl leading-snug font-medium md:text-4xl md:leading-snug short:text-2xl transition-colors duration-300 ${talk.heardIsDraft ? "text-ink/45" : ""}`}>{heard}</p>
@@ -297,7 +297,7 @@ function TalkButton({ phase, level, confirming, started, filed, say, phrase, hol
     ? confirming
       ? say("बोलकर भी बता सकते हैं", "Or just say it")
       : say("रुकते ही चला जाएगा। सोचना हो या शोर हो, तो दबाए रखें", "Sends when you pause. Need time, or it's noisy? Hold the button")
-    : !started ? "Tap and speak, in Hindi or English" : "";
+    : !started ? "Tap and speak, in your own language" : "";
 
   return (
     <div className="flex flex-col items-center gap-2 text-center short:gap-1">

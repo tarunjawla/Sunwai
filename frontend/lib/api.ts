@@ -199,10 +199,12 @@ export const api = {
     ),
   /** For when live transcription isn't available: the whole recording at once. */
   /** `transcribe` mode gives a second, independent reading, used to double-check phone numbers. */
-  transcribe: (recording: Blob, mode: "codemix" | "transcribe" = "codemix", timeoutMs = 35_000) => {
+  transcribe: (recording: Blob, mode: "codemix" | "transcribe" = "codemix", timeoutMs = 35_000, lang = "auto") => {
     const body = new FormData();
     body.append("file", recording, "speech.wav");
     body.append("mode", mode);
+    // The language of the conversation, when there is one; otherwise the server detects it.
+    if (lang !== "auto") body.append("lang", lang);
     return request<{ transcript: string }>("/speech/transcribe", {
       method: "POST",
       body,
