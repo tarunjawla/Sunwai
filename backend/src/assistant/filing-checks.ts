@@ -28,6 +28,31 @@ const ASK_ROAD: Record<Lang, string> = {
   en: 'Is it a highway, a main road, or a street in a neighbourhood?',
 };
 
+const HEARD_TWO_WAYS: Record<Lang, string> = {
+  hi: 'मुझे आपका नंबर दो तरह से सुनाई दिया, इसलिए पक्का करना है। कृपया दसों अंक धीरे-धीरे फिर से बोलिए।',
+  en: 'I heard your number two different ways, so I want to be sure. Please say all ten digits again, slowly.',
+};
+
+/** Every 10-digit Indian mobile number in what was heard. */
+function mobilesIn(text: string): string[] {
+  const runs = text.replace(/(\d)[\s,.-]+(?=\d)/g, '$1').match(/\+?\d{10,13}/g) ?? [];
+  return runs.map((r) => normalizeIndianMobile(r)).filter((n): n is string => Boolean(n));
+}
+
+/**
+ * The same recording read two ways (live, and again in "transcribe" mode). If both
+ * contain a full mobile number and they differ, the caller is asked again: a wrong
+ * number is the one mistake that makes a complaint useless, so it is never guessed.
+ */
+export function numbersDisagree(heard: string, heardAgain: string | undefined): boolean {
+  if (!heardAgain) return false;
+  const [a] = mobilesIn(heard);
+  const [b] = mobilesIn(heardAgain);
+  return Boolean(a && b && a !== b);
+}
+
+export const askNumberAgain = (language: string | null | undefined) => HEARD_TWO_WAYS[langOf(language)];
+
 /** Played when the AI can't be reached. The conversation is kept, so nothing said so far is lost. */
 export const SAY_AGAIN: Record<Lang, string> = {
   hi: 'माफ़ कीजिए, मुझे ठीक से सुनाई नहीं दिया। क्या आप फिर से बता सकते हैं?',

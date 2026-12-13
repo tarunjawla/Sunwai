@@ -23,9 +23,14 @@ export const DOMAIN = {
   voiceGender: 'female' as 'female' | 'male',
   /**
    * Words speech recognition should expect (Saaras v4 "keyterms", max 50).
-   * Add the jargon, place names and English loan-words your users will say.
+   *
+   * Empty on purpose. On the 60 test clips (eval/results/summary.md, "+kt" rows)
+   * these 8 words made accented Hindi worse (16% to 30% sound error), switched a
+   * clip into Urdu script and slowed each clip from about 0.5 s to 1 to 3 s; and on
+   * one "PIN code" clip the list itself came back instead of the words. Add some
+   * back only if a test shows they help; speech/hint-leak.ts then guards the output.
    */
-  keyterms: ['streetlight', 'pothole', 'drainage', 'garbage', 'complaint', 'sector', 'colony', 'nagar nigam'],
+  keyterms: [] as string[],
 };
 
 /**

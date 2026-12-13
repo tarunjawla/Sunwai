@@ -8,11 +8,19 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsIn, IsOptional, IsString, MaxLength } from 'class-validator';
 import { PER_IP, rateLimit } from '../common/rate-limit.js';
 import { retryOnce } from '../common/retry.js';
 import { SarvamService } from './sarvam.service.js';
 import { DOMAIN } from '../assistant/domain.js';
+import { withoutLeak } from './hint-leak.js';
+
+class TranscribeDto {
+  /** "transcribe" gives a second, independent reading, used to double-check phone numbers. */
+  @IsOptional()
+  @IsIn(['codemix', 'transcribe'])
+  mode?: 'codemix' | 'transcribe';
+}
 
 class SpeakDto {
   @IsString()
@@ -32,11 +40,12 @@ export class SpeechController {
 
   @Post('transcribe')
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 10 * 1024 * 1024 } }))
-  async transcribe(@UploadedFile() file?: Express.Multer.File) {
+  async transcribe(@UploadedFile() file?: Express.Multer.File, @Body() dto: TranscribeDto = {}) {
     if (!file) throw new BadRequestException('Send the recording as multipart field "file"');
-    return retryOnce(() =>
-      this.sarvam.transcribe(file.buffer, file.originalname || 'audio.webm', 'codemix', DOMAIN.keyterms),
+    const result = await retryOnce(() =>
+      this.sarvam.transcribe(file.buffer, file.originalname || 'audio.webm', dto.mode ?? 'codemix', DOMAIN.keyterms),
     );
+    return { ...result, transcript: withoutLeak(result.transcript, DOMAIN.keyterms) };
   }
 
   @Post('speak')

@@ -39,11 +39,19 @@ def load_env():
             os.environ.setdefault(k.strip(), v.strip())
 
 
+# The hint words the app sends (backend/src/assistant/domain.ts). A mode ending in
+# "+kt" sends them, to measure whether they help.
+KEYTERMS = ["streetlight", "pothole", "drainage", "garbage", "complaint", "sector", "colony", "nagar nigam"]
+
+
 def transcribe(path: Path, model: str, mode: str):
     """Multipart POST to Sarvam REST STT. Returns (transcript, seconds)."""
     boundary = uuid.uuid4().hex
     parts = []
-    for name, value in (("model", model), ("mode", mode)):
+    fields = [("model", model), ("mode", mode.removesuffix("+kt"))]
+    if mode.endswith("+kt"):
+        fields.append(("keyterms", json.dumps(KEYTERMS)))
+    for name, value in fields:
         parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
     parts.append(
         f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{path.name}"\r\n'

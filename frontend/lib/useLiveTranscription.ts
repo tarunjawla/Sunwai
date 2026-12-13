@@ -350,7 +350,10 @@ export function useLiveTranscription(lang = "hi-IN", opts: { onSilence?: () => v
   /** Phones only start audio when a finger lifts, so the first press there can't record. */
   const opened = useCallback(() => ctxRef.current !== null, []);
 
-  return { hold, now, opened, heardNobody, state, partial, level, error, unsent, start, stop, resend: sendRecording, cancel };
+  /** This turn's recording as a WAV file, for a second reading. Null if nothing was recorded. */
+  const recordingWav = useCallback(() => (recording.current.length ? pcmToWav(recording.current) : null), []);
+
+  return { recordingWav, hold, now, opened, heardNobody, state, partial, level, error, unsent, start, stop, resend: sendRecording, cancel };
 }
 
 /**

@@ -5,6 +5,7 @@ import WebSocket from 'ws';
 import { PER_IP, RateLimiter } from '../common/rate-limit.js';
 import { SarvamService } from './sarvam.service.js';
 import { DOMAIN } from '../assistant/domain.js';
+import { withoutLeak } from './hint-leak.js';
 
 const SARVAM_REALTIME_URL = 'wss://api.sarvam.ai/speech-to-text-realtime/ws';
 
@@ -105,7 +106,7 @@ export class SttGateway implements OnGatewayConnection {
       ) {
         sendClient({
           type: msg.event === 'transcript.final' ? 'final' : 'partial',
-          text: msg.text ?? '',
+          text: withoutLeak(msg.text ?? '', DOMAIN.keyterms),
           language: msg.language ?? null,
         });
       } else if (msg.event === 'error') {
