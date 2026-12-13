@@ -1,10 +1,23 @@
-import { Landmark, MapPin, Phone, TriangleAlert, type LucideIcon } from "lucide-react";
+import { Camera, Landmark, LocateFixed, MapPin, Pencil, Phone, TriangleAlert, type LucideIcon } from "lucide-react";
 import type { Answer } from "@/lib/api";
 import { categoryOf } from "@/lib/categories";
 import type { Say } from "@/lib/language";
 
+export type Fixable = "problem" | "place" | "phone";
+
+interface ReceiptProps {
+  answer: Answer;
+  say: Say;
+  /** While it can still change: tapping a detail asks to change it. */
+  onFix?: (what: Fixable) => void;
+  /** A photo the caller added, as a local URL. */
+  photo?: string | null;
+  /** The caller shared their phone's location. */
+  located?: boolean;
+}
+
 /** The complaint as a paper receipt: it fills in as the person talks, and is stamped when filed. */
-export function Receipt({ answer, say }: { answer: Answer; say: Say }) {
+export function Receipt({ answer, say, onFix, photo, located }: ReceiptProps) {
   const { fields: f, ticket, department } = answer;
   const category = categoryOf(f.category);
   const place = [f.city, f.pincode].filter(Boolean).join(" ");
@@ -18,10 +31,10 @@ export function Receipt({ answer, say }: { answer: Answer; say: Say }) {
             <p className="text-3xl leading-tight font-semibold tabular-nums">{ticket.reference}</p>
           </div>
         )}
-        <Row icon={category.icon} label={say("समस्या", "Problem")}>
+        <Row icon={category.icon} label={say("समस्या", "Problem")} onFix={onFix && (() => onFix("problem"))} say={say}>
           {f.description}
         </Row>
-        <Row icon={MapPin} label={say("जगह", "Place")}>
+        <Row icon={MapPin} label={say("जगह", "Place")} onFix={onFix && (() => onFix("place"))} say={say}>
           {(f.location || place) && (
             <>
               {f.location}
@@ -29,14 +42,27 @@ export function Receipt({ answer, say }: { answer: Answer; say: Say }) {
               {place}
             </>
           )}
+          {located && (f.location || place) && (
+            <span className="mt-0.5 flex items-center gap-1 text-sm text-muted">
+              <LocateFixed aria-hidden size={14} strokeWidth={1.75} />
+              {say("फ़ोन की जगह भी जुड़ गई", "Phone's location added too")}
+            </span>
+          )}
         </Row>
-        <Row icon={Phone} label={say("मोबाइल नंबर", "Mobile number")}>
+        <Row icon={Phone} label={say("मोबाइल नंबर", "Mobile number")} onFix={onFix && (() => onFix("phone"))} say={say}>
           {f.phone && <span className="tabular-nums">{f.phone.replace(/^(\d{5})(\d{5})$/, "$1 $2")}</span>}
         </Row>
         {department && department.key !== "undecided" && (
           <Row icon={Landmark} label={say("विभाग", "Department")}>
             {say(department.hi, department.en)}
           </Row>
+        )}
+        {photo && (
+          <div className="flex gap-3 border-b border-dashed border-line py-2">
+            <Camera aria-hidden size={20} strokeWidth={1.75} className="mt-0.5 shrink-0" />
+            {/* eslint-disable-next-line @next/next/no-img-element -- a local photo, not a page asset */}
+            <img src={photo} alt={say("आपकी खींची फ़ोटो", "Your photo")} className="h-24 w-auto max-w-full rounded-md object-cover short:h-14" />
+          </div>
         )}
         {f.urgency === "high" && (
           <p className="flex items-center gap-3 pt-2 font-medium text-danger">
@@ -57,18 +83,39 @@ export function Receipt({ answer, say }: { answer: Answer; say: Say }) {
   );
 }
 
-function Row({ icon: Icon, label, children }: { icon: LucideIcon; label: string; children: React.ReactNode }) {
+interface RowProps {
+  icon: LucideIcon;
+  label: string;
+  children: React.ReactNode;
+  onFix?: () => void;
+  say?: Say;
+}
+
+function Row({ icon: Icon, label, children, onFix, say }: RowProps) {
+  const text = (
+    <p className="min-w-0 flex-1 animate-written text-base leading-snug break-words">
+      <span className="sr-only">{label}: </span>
+      {children}
+    </p>
+  );
+  if (children && onFix && say) {
+    return (
+      <button
+        type="button"
+        onClick={onFix}
+        aria-label={`${say("बदलें", "Change")}: ${label}`}
+        className="-mx-2 flex w-[calc(100%+1rem)] gap-3 rounded-md border-b border-dashed border-line px-2 py-2 text-left last-of-type:border-0 hover:bg-ink/5"
+      >
+        <Icon aria-hidden size={20} strokeWidth={1.75} className="mt-0.5 shrink-0" />
+        {text}
+        <Pencil aria-hidden size={16} strokeWidth={1.75} className="mt-1 shrink-0 text-muted" />
+      </button>
+    );
+  }
   return (
     <div className="flex gap-3 border-b border-dashed border-line py-2 last-of-type:border-0">
       <Icon aria-hidden size={20} strokeWidth={1.75} className={`mt-0.5 shrink-0 ${children ? "text-ink" : "text-line"}`} />
-      {children ? (
-        <p className="min-w-0 animate-written text-base leading-snug break-words">
-          <span className="sr-only">{label}: </span>
-          {children}
-        </p>
-      ) : (
-        <p className="text-base leading-snug text-muted">{label}</p>
-      )}
+      {children ? text : <p className="text-base leading-snug text-muted">{label}</p>}
     </div>
   );
 }

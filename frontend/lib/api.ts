@@ -23,6 +23,24 @@ export interface Answer {
   ticket: { id: string; reference: string } | null;
   /** Null until everything needed to tell is known. */
   department: Department | null;
+  /** The answer to "what happened to my complaint?". */
+  lookup?: Lookup | null;
+}
+
+/** A complaint found by its number or phone, with only what is safe to show anyone. */
+export interface Lookup {
+  reference: string;
+  status: TicketStatus;
+  department: Department;
+  filedAt: string;
+  count: number;
+}
+
+/** Where the caller's phone was, if they shared it. */
+export interface Geo {
+  lat: number;
+  lng: number;
+  accuracy: number | null;
 }
 
 export interface Speech {
@@ -64,6 +82,8 @@ export interface Ticket {
   language: string | null;
   status: TicketStatus;
   createdAt: string;
+  /** Set when the caller added a photo. */
+  photoUrl: string | null;
   events: TicketEvent[];
 }
 
@@ -158,6 +178,23 @@ export const api = {
       body: JSON.stringify({ status, notify }),
       timeoutMs: 40_000, // waits for the SMS service
     }),
+  addPhoto: (conversationId: string, photo: Blob) => {
+    const body = new FormData();
+    body.append("file", photo, "photo.jpg");
+    return request<{ ok: true }>(`/assistant/conversations/${conversationId}/photo`, { method: "POST", body, timeoutMs: 45_000 });
+  },
+  addLocation: (conversationId: string, geo: Geo) =>
+    request<{ ok: true }>(`/assistant/conversations/${conversationId}/location`, {
+      method: "POST",
+      body: JSON.stringify(geo),
+      repeatable: true,
+    }),
+  /** Photos need the passcode, so they are fetched rather than linked. */
+  ticketPhoto: async (path: string) => {
+    const res = await fetch(`${API_URL}/api${path}`, { headers: passcodeHeader() });
+    if (!res.ok) throw new ApiError("Could not load the photo", res.status);
+    return res.blob();
+  },
   changeDepartment: (id: string, department: DepartmentKey) =>
     request<{ department: Department }>(`/tickets/${id}/department`, {
       method: "PATCH",

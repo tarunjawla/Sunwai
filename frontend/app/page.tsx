@@ -4,7 +4,9 @@ import { useState, type ButtonHTMLAttributes, type FormEvent } from "react";
 import Link from "next/link";
 import { ArrowUp, Check, Keyboard, Mic, Pencil, RotateCcw, Volume2, X } from "lucide-react";
 import { Logo } from "@/components/Logo";
-import { Receipt } from "@/components/Receipt";
+import { AddEvidence } from "@/components/AddEvidence";
+import { Receipt, type Fixable } from "@/components/Receipt";
+import type { Lookup } from "@/lib/api";
 import { ShareReceipt } from "@/components/ShareReceipt";
 import { VoiceBars } from "@/components/VoiceBars";
 import { sayIn, type Say } from "@/lib/language";
@@ -14,7 +16,14 @@ import { useConversation, type Phase } from "@/lib/useConversation";
 const EXAMPLES: [string, string][] = [
   ["“हमारी गली की streetlight तीन दिन से बंद है”", "“The streetlight in our lane has been off for three days”"],
   ["“मंदिर के पास सड़क पर बड़ा गड्ढा है”", "“There's a big pothole near the temple”"],
+  ["“मेरी शिकायत SUN-482113 का क्या हुआ?”", "“What happened to my complaint SUN-482113?”"],
 ];
+
+const FIX: Record<Fixable, [string, string]> = {
+  problem: ["समस्या बदलनी है", "I want to change the problem"],
+  place: ["जगह बदलनी है", "I want to change the place"],
+  phone: ["मोबाइल नंबर बदलना है", "I want to change the mobile number"],
+};
 
 export default function TalkPage() {
   const talk = useConversation();
@@ -31,6 +40,14 @@ export default function TalkPage() {
   const onTap = filed && phase !== "listening" ? talk.startAgain : () => void talk.onMicTap();
   // Not on a filed receipt: a stray touch there would clear it.
   const hold = useHoldToTalk({ press: talk.onPress, release: talk.onRelease, tap: onTap, enabled: !typing && !(filed && phase !== "listening") });
+  // The photo and location belong to one conversation, so a new one starts without them.
+  const [extras, setExtras] = useState<{ id: string; photo: string | null; located: boolean } | null>(null);
+  const mine = extras && extras.id === last?.conversationId ? extras : null;
+  const setExtra = (change: { photo?: string; located?: boolean }) =>
+    last && setExtras({ id: last.conversationId, photo: mine?.photo ?? null, located: mine?.located ?? false, ...change });
+  // Details can be changed by tapping them until the complaint is filed.
+  const canFix = !filed && !typing && (last?.stage === "collecting" || last?.stage === "confirming") && phase !== "thinking" && phase !== "opening";
+  const lookup = last?.lookup ?? null;
   const started = Boolean(last || heard || error) || phase !== "idle";
 
   return (
@@ -60,9 +77,28 @@ export default function TalkPage() {
       <main
         className={`mx-auto flex w-full max-w-4xl flex-1 flex-col gap-4 px-4 pt-4 short:gap-3 short:pt-2 sideways:pb-4 ${hasDetails ? "md:grid md:grid-cols-[minmax(0,1fr)_22rem] md:items-start md:gap-10 md:pt-12 short:md:pt-4 sideways:flex" : ""}`}
       >
-        {hasDetails && (
+        {(hasDetails || lookup) && (
           <div className="md:order-last sideways:order-none">
-            <Receipt answer={last} say={say} />
+            {lookup && <StatusCard lookup={lookup} say={say} />}
+            {hasDetails && (
+              <Receipt
+                answer={last}
+                say={say}
+                onFix={canFix ? (what) => talk.sendText(say(...FIX[what])) : undefined}
+                photo={mine?.photo}
+                located={mine?.located}
+              />
+            )}
+            {hasDetails && last.stage !== "cancelled" && (
+              <AddEvidence
+                conversationId={last.conversationId}
+                say={say}
+                photoAdded={Boolean(mine?.photo)}
+                located={Boolean(mine?.located)}
+                onPhoto={(photo) => setExtra({ photo })}
+                onLocated={() => setExtra({ located: true })}
+              />
+            )}
             {filed && <ShareReceipt answer={last} say={say} />}
             {filed && last.fields.phone && (
               <p className="mt-1 px-4 text-base leading-snug text-muted">
@@ -270,6 +306,32 @@ function Problem({ message, retry }: { message: string; retry?: () => void }) {
         </button>
       )}
     </div>
+  );
+}
+
+const STATUS: Record<Lookup["status"], [string, string]> = {
+  open: ["अभी काम शुरू नहीं हुआ", "Not picked up yet"],
+  in_progress: ["काम चल रहा है", "Being worked on"],
+  resolved: ["हल हो गई", "Resolved"],
+  rejected: ["बंद कर दी गई", "Closed"],
+};
+
+/** What was found for "what happened to my complaint?": only what is safe to show anyone. */
+function StatusCard({ lookup, say }: { lookup: Lookup; say: Say }) {
+  const filed = new Date(lookup.filedAt).toLocaleDateString(say("hi-IN", "en-IN"), { day: "numeric", month: "long" });
+  return (
+    <section aria-label={say("शिकायत की स्थिति", "Complaint status")} className="mb-4 rounded-lg border-2 border-ink bg-receipt px-4 py-3">
+      <p className="text-sm text-muted">{say("शिकायत नंबर", "Complaint number")}</p>
+      <p className="text-3xl leading-tight font-semibold tabular-nums">{lookup.reference}</p>
+      <p className={`mt-2 text-xl font-semibold ${lookup.status === "resolved" ? "text-done" : ""}`}>{say(...STATUS[lookup.status])}</p>
+      <p className="mt-1 text-base text-muted">
+        {say(`${filed} को दर्ज`, `Filed on ${filed}`)}
+        {lookup.department.key !== "undecided" && ` · ${say(lookup.department.hi, lookup.department.en)}`}
+      </p>
+      {lookup.count > 1 && (
+        <p className="mt-1 text-sm text-muted">{say(`इस नंबर से कुल ${lookup.count} शिकायतें, ये सबसे नई है`, `${lookup.count} complaints from this number; this is the newest`)}</p>
+      )}
+    </section>
   );
 }
 

@@ -2,9 +2,9 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
-import { ChevronDown, Landmark, MapPin, Phone, Search, Users } from "lucide-react";
+import { Camera, ChevronDown, Landmark, LocateFixed, MapPin, Phone, Search, Users } from "lucide-react";
 import { Logo } from "@/components/Logo";
-import { api, ApiError, savePasscode, type Ticket, type TicketEvent, type TicketStatus } from "@/lib/api";
+import { api, ApiError, savePasscode, type Geo, type Ticket, type TicketEvent, type TicketStatus } from "@/lib/api";
 import { categoryOf } from "@/lib/categories";
 import { DEPARTMENTS, DEPARTMENT_KEYS, type DepartmentKey } from "@/lib/departments";
 
@@ -293,6 +293,7 @@ interface ComplaintProps {
 }
 
 function Complaint({ ticket: t, now, open, saving, notify, onToggle, onNotify, onStatus, onDepartment, onResend }: ComplaintProps) {
+  const geo = (t.fields as unknown as { geo?: Geo }).geo;
   const category = categoryOf(t.fields.category);
   const danger = isDangerous(t);
   const place = [t.fields.location, t.fields.city].filter(Boolean).join(", ");
@@ -304,7 +305,10 @@ function Complaint({ ticket: t, now, open, saving, notify, onToggle, onNotify, o
         <category.icon aria-label={category.en} size={20} strokeWidth={1.75} className="mt-0.5" />
         <span>
           <span className={`block leading-snug font-medium ${open ? "" : "line-clamp-2"}`}>{t.fields.description}</span>
-          <span className="block text-sm text-muted">{place}</span>
+          <span className="flex items-center gap-1.5 text-sm text-muted">
+            {place}
+            {t.photoUrl && <Camera aria-label="Has a photo" size={14} strokeWidth={1.75} className="shrink-0" />}
+          </span>
           <span className={`block text-sm ${t.department.key === "undecided" ? "font-medium text-stamp" : "text-muted"}`}>
             {t.department.key === "undecided" ? "Choose a department" : t.department.en}
           </span>
@@ -333,9 +337,9 @@ function Complaint({ ticket: t, now, open, saving, notify, onToggle, onNotify, o
             <Detail label="Number">
               <span className="tabular-nums">{t.reference}</span>
             </Detail>
-            <Detail label="Place" icon={MapPin}>
+            <Detail label={geo ? "Place, with the caller's map pin" : "Place"} icon={geo ? LocateFixed : MapPin}>
               <a
-                href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent([place, t.fields.pincode].filter(Boolean).join(" "))}`}
+                href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(geo ? `${geo.lat},${geo.lng}` : [place, t.fields.pincode].filter(Boolean).join(" "))}`}
                 target="_blank"
                 rel="noreferrer"
                 className="-my-2.5 inline-block py-2.5 underline underline-offset-4"
@@ -356,6 +360,7 @@ function Complaint({ ticket: t, now, open, saving, notify, onToggle, onNotify, o
               </Detail>
             )}
           </dl>
+          {t.photoUrl && <TicketPhoto path={t.photoUrl} />}
 
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span aria-hidden className="flex items-center gap-2 text-sm text-muted">
@@ -468,4 +473,28 @@ function age(from: string, now: number): string {
   if (hours < 24) return hours === 1 ? "1 hour" : `${hours} hours`;
   const days = Math.floor(hours / 24);
   return days === 1 ? "1 day" : `${days} days`;
+}
+
+/** The caller's photo. It needs the passcode, so it is fetched and shown from memory. */
+function TicketPhoto({ path }: { path: string }) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let shown: string | null = null;
+    api
+      .ticketPhoto(path)
+      .then((blob) => setUrl((shown = URL.createObjectURL(blob))))
+      .catch(() => setFailed(true));
+    return () => {
+      if (shown) URL.revokeObjectURL(shown);
+    };
+  }, [path]);
+  if (failed) return <p className="text-sm text-muted">The photo couldn&apos;t be loaded.</p>;
+  if (!url) return <p className="text-sm text-muted">Loading the photo…</p>;
+  return (
+    <a href={url} target="_blank" rel="noreferrer" className="block w-fit">
+      {/* eslint-disable-next-line @next/next/no-img-element -- fetched with the passcode, not a page asset */}
+      <img src={url} alt="Photo the caller took of the problem" className="max-h-64 w-auto max-w-full rounded-md" />
+    </a>
+  );
 }

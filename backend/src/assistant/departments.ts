@@ -18,7 +18,14 @@ export interface Department extends Name {
 }
 
 /** A complaint's details once filed. `department` is missing on complaints filed before departments existed. */
-export type FiledFields = DomainFields & { department?: DepartmentKey };
+/** Where the phone was when the caller shared it. */
+export interface Geo {
+  lat: number;
+  lng: number;
+  accuracy: number | null;
+}
+
+export type FiledFields = DomainFields & { department?: DepartmentKey; geo?: Geo };
 
 const NAMES: Record<DepartmentKey, Name> = {
   nhai: { hi: 'NHAI', en: 'NHAI' },

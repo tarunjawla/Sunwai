@@ -10,8 +10,9 @@ function setup() {
     sequelize: { transaction: (...args: unknown[]) => (args.at(-1) as (t: object) => unknown)({}) },
   };
   const events = { create: vi.fn() };
+  const photos = { findOne: vi.fn(async () => null as object | null) };
   const notify = { send: vi.fn().mockResolvedValue({ channel: 'sms', ok: true }) };
-  return { ticket, tickets, events, notify, service: new TicketsService(tickets as never, events as never, notify as never) };
+  return { ticket, tickets, events, photos, notify, service: new TicketsService(tickets as never, events as never, photos as never, notify as never) };
 }
 
 describe('TicketsService', () => {
@@ -21,6 +22,13 @@ describe('TicketsService', () => {
     const made = await t.service.create({ phone: '9876543210' } as never, 'en-IN', 'c1');
     expect(made.reference).toMatch(/^SUN-\d{6}$/);
     expect(t.tickets.create).toHaveBeenCalledTimes(2);
+  });
+
+  it("links the caller's photo when one was added before filing", async () => {
+    const t = setup();
+    t.photos.findOne.mockResolvedValueOnce({ id: 'p1' });
+    const made = await t.service.create({ phone: '9876543210' } as never, 'en-IN', 'c1');
+    expect(made.photoUrl).toBe(`/tickets/${made.id}/photo`);
   });
 
   it('passes on other database errors', async () => {
