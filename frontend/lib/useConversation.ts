@@ -62,6 +62,8 @@ export function useConversation() {
   const recordings = useRef(new Map<string, string>());
   const requested = useRef(new Set<string>());
   const [phrase, setPhrase] = useState<string | null>(null);
+  /** The caller asked, by voice, for the phone's location or the map. */
+  const [locationAsk, setLocationAsk] = useState<{ kind: "gps" | "map"; id: number } | null>(null);
   const lastPhrase = useRef<string | null>(null);
   function fetchPhrases(langs: Lang[], moments = Object.keys(PHRASES) as Moment[]) {
     for (const moment of moments)
@@ -96,8 +98,9 @@ export function useConversation() {
   }
 
   /** Plays clips. Once a question has been spoken, the mic turns on by itself. */
-  function speak(answer: Pick<Answer, "stage"> & Speech, clips: string[]) {
-    const expectsAnswer = answer.stage === "collecting" || answer.stage === "confirming";
+  function speak(answer: Pick<Answer, "stage" | "action"> & Speech, clips: string[]) {
+    // After "use my location" the app is busy with the location, and carries on by itself.
+    const expectsAnswer = (answer.stage === "collecting" || answer.stage === "confirming") && !answer.action;
     player.play(clips, answer.audioMimeType, expectsAnswer ? () => void actions.current.listen() : undefined);
   }
 
@@ -119,6 +122,7 @@ export function useConversation() {
       fetchPhrases([res.replyLanguage.startsWith("en") ? "en" : "hi"]);
       setSpeech(res);
       speak(res, res.audio);
+      if (res.action) setLocationAsk({ kind: res.action, id: Date.now() });
     } catch (err) {
       if (unanswered.current !== turn) return;
       // Sending a refused turn again can't help; a dropped connection can.
@@ -296,6 +300,7 @@ export function useConversation() {
     heard: phase === "listening" || mic.state === "finishing" ? mic.partial : heard,
     /** What is being said while the AI works out a reply. */
     phrase,
+    locationAsk,
     level: mic.level,
     error: error ?? mic.error,
     canRetry: phase === "idle" && (failed || mic.unsent),
