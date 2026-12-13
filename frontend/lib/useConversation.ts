@@ -1,5 +1,6 @@
 "use client";
 
+import { digitsInDraft } from "./draftNumbers";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, type Answer, type Speech, type TurnResponse } from "./api";
 import { languageOf, momentOf, PHRASES, pickOther, recordingOf, type Moment } from "./phrases";
@@ -350,12 +351,16 @@ export function useConversation() {
     : player.playing ? "speaking"
     : "idle";
 
+  const drafting = phase === "listening" || mic.state === "finishing";
   return {
     phase,
     last,
     reply,
     /** What the person is saying, or said last. */
-    heard: phase === "listening" || mic.state === "finishing" ? mic.partial : heard,
+    // While the caller speaks, the screen shows Sarvam's quick draft: spoken
+    // digits become numbers, and it is drawn lighter until the final text comes.
+    heard: drafting ? digitsInDraft(mic.partial) : heard,
+    heardIsDraft: drafting && Boolean(mic.partial),
     /** What is being said while the AI works out a reply. */
     phrase,
     locationAsk,

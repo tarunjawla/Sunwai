@@ -134,7 +134,7 @@ export default function TalkPage() {
               <p className={`${myTurn && heard ? "text-xl leading-snug short:text-lg" : "text-3xl leading-snug font-medium md:text-4xl md:leading-snug short:text-2xl"}`}>{reply}</p>
             )}
             {heard && (phase === "listening" || phase === "thinking" || !reply || talk.canRetry) && (
-              <p className="text-3xl leading-snug font-medium md:text-4xl md:leading-snug short:text-2xl">{heard}</p>
+              <p className={`text-3xl leading-snug font-medium md:text-4xl md:leading-snug short:text-2xl transition-colors duration-300 ${talk.heardIsDraft ? "text-ink/45" : ""}`}>{heard}</p>
             )}
           </div>
         ) : (
