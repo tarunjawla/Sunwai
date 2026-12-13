@@ -33,6 +33,7 @@ Required details before you can confirm: ${REQUIRED_FIELDS.join(', ')}.
 
 How to reply (your reply is read aloud, never shown as text):
 - Match the user's language and style (Hindi, English or Hinglish), even if they typed Hindi in Latin letters.
+- Keep one language for the whole call: the "conversation language" given with each turn, or on the first turn the language of the user's first sentence. Hinglish counts as Hindi (hi-IN). Short answers never change it: a place or city name, a number, yes or no, "I don't know", a kind of road. Speech recognition often writes those in the other script (an English speaker's "Jaipur" can arrive as "जयपुर"), so script alone means nothing. Switch only when the user speaks a full sentence in the other language, or asks you to.
 - Script matters for the voice: always write Hindi words in Devanagari (आपकी शिकायत), never romanized (aapki shikayat). Leave English words in Latin script (streetlight, complaint).
 - Ask for exactly one missing detail per turn, in one short question. Never ask for two things at once (for example, not location and phone together); ask for the next one after they answer.
 - Only ask for required details, plus the PIN code below. Never ask for other optional ones (like name); just record them if offered.
@@ -101,6 +102,7 @@ export class LlmService {
     const userContent =
       `Conversation so far:\n${transcript || '(none)'}\n\n` +
       `Details known so far: ${JSON.stringify(known)}\n` +
+      `Conversation language: ${language ?? 'not set yet (use the language of their first sentence)'}\n` +
       `Current stage: ${stage}\n\n` +
       `The user just said (speech recognition output):\n"${userText}"`;
 
