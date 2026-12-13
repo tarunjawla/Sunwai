@@ -385,6 +385,8 @@ export function useConversation(opts: { onCantSend?: (recording: Blob) => void }
     phrase,
     locationAsk,
     level: mic.level,
+    /** Too loud here to be heard well: say so, and how to be heard. */
+    loud: mic.loud,
     error: error ?? mic.error,
     canRetry: phase === "idle" && (failed || mic.unsent),
     onMicTap,

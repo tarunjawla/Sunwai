@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, WS_URL } from "./api";
 import { judgeTurn, MIN_VOICE_MS } from "./heardSpeech";
+import { hearStreet, newStreetNoise } from "./streetNoise";
 import { pcmToWav } from "./wav";
 
 export type MicState = "idle" | "connecting" | "listening" | "finishing";
@@ -74,6 +75,9 @@ export function useLiveTranscription(lang = "auto", opts: { onSilence?: () => vo
   const [level, setLevel] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [unsent, setUnsent] = useState(false);
+  /** Too loud here to be heard well: this turn, or the last one until this one shows otherwise (streetNoise.ts). */
+  const [loud, setLoud] = useState(false);
+  const street = useRef(newStreetNoise());
 
   const wsRef = useRef<WebSocket | null>(null);
   /** The language the open socket listens for. */
@@ -121,6 +125,7 @@ export function useLiveTranscription(lang = "auto", opts: { onSilence?: () => vo
   const resetVad = () => {
     const now = performance.now();
     vad.current = { startedAt: now, lastVoiceAt: now, heard: false, noise: 0, loudRun: 0, fired: false, peak: 0, voiceMs: 0 };
+    street.current = newStreetNoise();
   };
   const markVoice = () => {
     vad.current.lastVoiceAt = performance.now();
@@ -135,8 +140,11 @@ export function useLiveTranscription(lang = "auto", opts: { onSilence?: () => vo
     // Background level: drops quickly to the quietest moments, rises slowly,
     // so speech right after the mic opens isn't mistaken for background.
     v.noise = v.noise === 0 ? level : level < v.noise ? v.noise * 0.9 + level * 0.1 : v.noise * 0.999 + level * 0.001;
-    if (level > Math.max(SOFT_VOICE, v.noise * 2.5)) v.voiceMs += (BLOCK_SAMPLES / (ctxRef.current?.sampleRate ?? 48000)) * 1000;
+    const blockMs = (BLOCK_SAMPLES / (ctxRef.current?.sampleRate ?? 48000)) * 1000;
+    if (level > Math.max(SOFT_VOICE, v.noise * 2.5)) v.voiceMs += blockMs;
     if (elapsed < 300) return;
+    // Said the moment it is known, while holding the button can still help this turn.
+    if (!street.current.loud && hearStreet(street.current, level, v.noise, blockMs)) setLoud(true);
     const threshold = Math.max(0.015, v.noise * 2.5);
     if (level > threshold) {
       if (++v.loudRun >= 8) markVoice(); // ~20 ms of sound, not a single click
@@ -263,7 +271,9 @@ export function useLiveTranscription(lang = "auto", opts: { onSilence?: () => vo
     setError(
       verdict === "no-sound"
         ? `आपकी आवाज़ नहीं आ रही, माइक जाँचें। · I can't hear you, check your microphone${micName.current && ` (using: ${micName.current})`}`
-        : "कुछ सुनाई नहीं दिया। माइक दबाकर फिर बोलें। · I didn't hear anything. Tap the mic and try again",
+        : street.current.loud
+          ? "शोर में आवाज़ साफ़ नहीं आई। फ़ोन पास रखें और बटन दबाए रखकर बोलें। · Too loud here to hear you. Hold the phone close and keep the button held while you speak"
+          : "कुछ सुनाई नहीं दिया। माइक दबाकर फिर बोलें। · I didn't hear anything. Tap the mic and try again",
     );
     return "";
   }, []);
@@ -339,6 +349,8 @@ export function useLiveTranscription(lang = "auto", opts: { onSilence?: () => vo
     vad.current.fired = true;
     sendingRef.current = false;
     releaseMic();
+    // A turn that was heard clearly ends the advice; a loud one keeps it up for the next.
+    setLoud(street.current.loud);
     // With no connection the socket can look open for a while yet: don't wait on it.
     if (!navigator.onLine) {
       live.current?.close();
@@ -428,7 +440,7 @@ export function useLiveTranscription(lang = "auto", opts: { onSilence?: () => vo
   /** This turn's recording as a WAV file, for a second reading. Null if nothing was recorded. */
   const recordingWav = useCallback(() => (recording.current.length ? pcmToWav(recording.current) : null), []);
 
-  return { recordingWav, hold, now, opened, heardNobody, cantReach, state, partial, level, error, unsent, start, stop, resend: () => sendRecording(), cancel };
+  return { recordingWav, hold, now, opened, heardNobody, cantReach, state, partial, level, loud, error, unsent, start, stop, resend: () => sendRecording(), cancel };
 }
 
 /**
